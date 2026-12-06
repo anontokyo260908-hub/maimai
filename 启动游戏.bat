@@ -10,7 +10,7 @@ echo.
 echo  正在启动本地服务器，稍后会自动打开浏览器...
 echo  如果没有自动打开，请手动访问下面显示的地址。
 echo.
-node server.cjs
+node server.js
 goto END
 
 :NONODE
