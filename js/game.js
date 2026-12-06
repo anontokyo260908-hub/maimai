@@ -12,13 +12,18 @@
 const TAP_COLOR = '#ff3b6b';   // 红：点击音符（--accent）
 const HOLD_COLOR = '#ffd54a';  // 黄：长按音符（--hold）
 const STAR_COLOR = '#ffd54a';  // 黄：星星滑动音符（与 hold 同色，靠形状区分）
+const TOUCH_COLOR = '#00d4ff'; // 青：内屏触摸（用青色和外面 8 点区分开）
 const HOLD_GRAY = '#8a90a0';   // 灰：长按没接住时的颜色
 const ROTATION_OFFSET = -Math.PI / 8; // 判定圈整体旋转（-22.5°）
 
 // ---------------------------------------------------------------------------
 // 判定常量
 // ---------------------------------------------------------------------------
-const JUDGE_WINDOWS = { perfect: 100, great: 200, good: 320 }; // 判定时间窗(ms)
+// 判定时间窗（毫秒）。放宽一些，因为：
+//   · 手势识别本身有 100~200ms 的延迟和抖动
+//   · 老师作业演示时，判定太严会导致全是 MISS，看起来像坏了
+// 想更严格（更接近原版）就把 good 调回 250 左右。
+const JUDGE_WINDOWS = { perfect: 150, great: 280, good: 400 };
 const JUDGE_COLORS = {
   perfect: '#ff3b6b', // 红
   great: '#ffd54a',   // 黄
@@ -33,18 +38,37 @@ let gameStarted = false;
 let paused = false;
 
 let notes = [];                     // 当前场上（已生成）的音符
-let chartNotes = [];                // 整首谱面（开局一次性生成，按 hitTime 升序）
+let chartNotes = [];                // 整首谱面（从 simai 解析而来，按 hitTime 升序）
 let spawnCursor = 0;                // 下一个要生成的谱面下标
 
-const BPM = 120;                    // 节拍速度
-const BEAT_MS = 60000 / BPM;        // 一拍毫秒数
-const STARTUP_DELAY = 4 * BEAT_MS;  // 开局 4 拍倒计时后再出第一个音符
+// 谱面来源（可在设置里换）
+const CHART_SOURCES = [
+  { url: 'assets/charts/10315_深海少女DX/maidata.txt', level: 3, name: '深海少女 DX · lv6.5' },
+  { url: 'assets/charts/10315_深海少女DX/maidata.txt', level: 4, name: '深海少女 DX · lv9.5' },
+  { url: 'assets/charts/10106_BADENDNIGHT_DX/maidata.txt', level: 3, name: 'BAD∞END∞NIGHT · lv7.8' },
+];
+const SETTINGS_DEFAULT_CHART = 0;   // 默认用第一个
+
+let chartInfo = null;               // SimaiChart.parse 的结果（bpm / notes / totalMs / title…）
+let chartLoading = false;
+
+const BPM_FALLBACK = 120;           // 谱面没有 BPM 时的兜底
+
+// 谱面起始偏移：谱面第 0 拍对应歌曲的第几毫秒（自动对齐算出，可手动微调）
+let chartOffsetMs = 0;
+
+/**
+ * 开播预滚：正式开局前，让歌曲先「空跑」这么多毫秒，
+ * 使得第一个音符出现时人已经就位。
+ *
+ * 为什么需要：谱面第 0 拍在歌曲第 40 秒左右，如果老老实实等，
+ * 开局要干等 40 秒才能看到第一个音符（虽然能听到前奏）。
+ * 所以开局时直接从「谱面开始前 N 秒」这个位置进去。
+ */
+const LEAD_IN_MS = 3000;
 
 const BASE_NOTE_TRAVEL = 2000;      // 流速 5 时 tap/hold 从圆心到判定圈的毫秒数
-const BASE_STAR_TRAVEL = 1500;      // 流速 5 时 star 滑过一段的毫秒数
-const HOLD_BEATS = 0.5;             // 长按时值（拍），决定按住多久
-const DOUBLE_CHANCE = 0.25;         // 出现「双压」的概率
-const NOTE_BUSY_MARGIN = 250;       // 判定点占用时间余量（毫秒）
+const BASE_STAR_TRAVEL = 1500;      // 流速 5 时 slide 滑过一段的毫秒数
 
 let judgeCounts = { perfect: 0, great: 0, good: 0, miss: 0 }; // 各判定计数
 let particles = [];                 // 命中星星散落粒子
@@ -71,25 +95,52 @@ const SCORE_TABLE = { perfect: 1000, great: 500, good: 100 };
 let clockMode = 'audio';   // 'audio' 用歌曲进度；'wall' 用系统时钟（歌曲加载失败时兜底）
 let audioStartWall = 0;    // 歌曲开始播放时的 millis()，用于兜底时钟
 let pausedRawTime = 0;     // 暂停瞬间冻结的「原始音乐时间」(ms)
+let seekTargetMs = 0;      // 开局时希望跳到歌曲的哪个位置（用于判断 seek 是否生效）
+let seekDoneAt = 0;        // seek 完成时刻
 
 /** 原始音乐时间（毫秒），不含 offset 补偿 */
 function rawTimeMs() {
   if (paused) return pausedRawTime;
-  if (clockMode === 'audio' && songReady()) return songCurrentTime() * 1000;
+
+  if (clockMode === 'audio' && songReady()) {
+    const t = songCurrentTime() * 1000;
+    // seek 兜底：某些浏览器（含无头模式）设置 currentTime 后不生效，
+    // 表现为音乐从头开始播。这时用系统时钟补足被跳过的部分。
+    if (seekTargetMs > 0 && t < seekTargetMs - 500) {
+      return (millis() - audioStartWall);
+    }
+    return t;
+  }
   return millis() - audioStartWall;
 }
 
 /**
- * 谱面时间（毫秒）= 音乐时间 - offset。
- * offset 为正表示判定整体延后，用于补偿手部识别延迟。
+ * 谱面时间（毫秒）= 音乐时间 - 判定延迟 - 谱面起始偏移。
+ *
+ * 三个时间量各有分工，别混：
+ *   settings.offset  判定延迟补偿（手比画面慢多少）—— 只影响判定，不影响音符位置
+ *   chartOffsetMs    谱面起始偏移（谱面第 0 拍 = 歌曲第几毫秒）—— 影响谱面整体落点
+ *
+ * 起始偏移可以是负数：表示谱面第 0 拍比歌曲开头还早（歌曲被剪过前奏时会出现），
+ * 此时前几个音符会来不及显示，属正常，直接从音乐当前位置开始。
  */
 function chartTimeMs() {
-  return rawTimeMs() - settings.offset;
+  return rawTimeMs() - settings.offset - chartOffsetMs;
 }
 
 /** 暂停时用来画静止画面的时间（就是冻结的谱面时间） */
 function pausedNow() {
-  return pausedRawTime - settings.offset;
+  return pausedRawTime - settings.offset - chartOffsetMs;
+}
+
+/** 当前谱面的 BPM */
+function chartBpm() {
+  return (chartInfo && chartInfo.bpm) || BPM_FALLBACK;
+}
+
+/** 一拍多少毫秒 */
+function beatMs() {
+  return 60000 / chartBpm();
 }
 
 /** 当前设置下的 tap/hold 飞行时间 */
@@ -114,8 +165,10 @@ function songDurationMs() {
 const SETTINGS_KEY = 'maimai-gesture-settings';
 const settings = {
   speed: 5,          // 流速 1~10
-  offset: 0,         // 延迟补偿(ms)，正值 = 判定延后
+  offset: 0,         // 判定延迟补偿(ms)，正值 = 判定延后
   cameraAlpha: 255,  // 摄像头背景透明度 0~255
+  chartIndex: SETTINGS_DEFAULT_CHART, // 使用哪个谱面
+  chartOffsetMs: 0,  // 谱面起始偏移(ms)
 };
 
 function loadSettings() {
@@ -124,13 +177,21 @@ function loadSettings() {
     if (typeof saved.speed === 'number') settings.speed = constrain(saved.speed, 1, 10);
     if (typeof saved.offset === 'number') settings.offset = constrain(saved.offset, -200, 200);
     if (typeof saved.cameraAlpha === 'number') settings.cameraAlpha = constrain(saved.cameraAlpha, 0, 255);
+    if (typeof saved.chartIndex === 'number') {
+      settings.chartIndex = constrain(saved.chartIndex, 0, CHART_SOURCES.length - 1);
+    }
+    if (typeof saved.chartOffsetMs === 'number') {
+      settings.chartOffsetMs = constrain(saved.chartOffsetMs, 0, 120000);
+    }
   } catch (e) {
     console.warn('[设置] 读取失败，使用默认值', e);
   }
+  chartOffsetMs = settings.chartOffsetMs;
 }
 
 function saveSettings() {
   try {
+    settings.chartOffsetMs = chartOffsetMs;
     localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
   } catch (e) {
     console.warn('[设置] 保存失败', e);
@@ -385,11 +446,19 @@ function setup() {
   safeStep('绑定设置面板', bindSettingsUI);
   safeStep('环境检查', checkRuntimeEnv);
   safeStep('加载音乐', loadSong);
+  safeStep('加载谱面', () => { bootstrapChart(); });
 
   // 音效延迟到用户第一次点击时再创建（见 ensureSounds），
   // 避免 file:// 或自动播放策略下在 setup 里创建 AudioContext 抛异常。
   removeLoadingOverlay();
   console.log('[启动] setup 完成，画布', width, 'x', height);
+}
+
+/** 启动时异步加载谱面（不阻塞 setup） */
+async function bootstrapChart() {
+  await loadChart(settings.chartIndex);
+  syncChartSelect();
+  syncChartOffsetUI();
 }
 
 // ---------------------------------------------------------------------------
@@ -654,87 +723,110 @@ function drawJudgePoints() {
 // ---------------------------------------------------------------------------
 
 /**
- * 开局一次性生成整首谱面。
- * 每个音符的 hitTime 都是谱面时间（毫秒），与音乐严格对应。
+ * 把 SimaiChart 解析出来的音符，转成游戏内部的音符数组。
+ *
+ * 映射关系：
+ *   simai tap   → game tap   （红色，捏合）
+ *   simai hold  → game hold  （黄色长条，捏住不放）
+ *   simai slide → game slide （星星，手腕划过）
+ *   simai touch → game touch （内屏，手掌划过）
+ *   break       → 按普通音符处理（分值可另算）
  */
-function buildChart() {
-  const chart = [];
-  const busy = []; // 判定点占用区间 { angle, start, end }
+function buildChartFromSimai(parsed) {
+  const out = [];
 
-  const isBusy = (a, s, e) =>
-    busy.some((b) => b.angle === a && s <= b.end && e >= b.start);
-  const occupy = (a, s, e) => busy.push({ angle: a, start: s, end: e });
-
-  const pickFree = (s, e) => {
-    for (let tries = 0; tries < 24; tries++) {
-      const a = floor(random(8));
-      if (!isBusy(a, s, e)) return a;
-    }
-    return -1;
-  };
-
-  const travel = BASE_NOTE_TRAVEL;
-  const endTime = songDurationMs() - 4000; // 留 4 秒尾巴给最后一个音符
-  let t = STARTUP_DELAY + travel;
-
-  while (t < endTime) {
-    if (random() < DOUBLE_CHANCE) {
-      // 双压：两个不同点、同时到达的 tap
-      const s = t - NOTE_BUSY_MARGIN;
-      const e = t + NOTE_BUSY_MARGIN;
-      const a1 = pickFree(s, e);
-      if (a1 !== -1) {
-        let a2 = -1;
-        for (let tries = 0; tries < 24; tries++) {
-          const a = floor(random(8));
-          if (a !== a1 && !isBusy(a, s, e)) { a2 = a; break; }
-        }
-        if (a2 !== -1) {
-          chart.push({ type: 'tap', angle: a1, targetAngle: a1, hitTime: t, isDouble: true });
-          chart.push({ type: 'tap', angle: a2, targetAngle: a2, hitTime: t, isDouble: true });
-          occupy(a1, s, e);
-          occupy(a2, s, e);
-        }
-      }
+  for (const n of parsed.notes) {
+    if (n.type === 'tap') {
+      out.push({
+        type: 'tap',
+        angle: n.angle,
+        targetAngle: n.angle,
+        hitTime: n.hitTime,
+        isBreak: !!n.isBreak,
+        judged: false,
+      });
+    } else if (n.type === 'hold') {
+      out.push({
+        type: 'hold',
+        angle: n.angle,
+        targetAngle: n.angle,
+        hitTime: n.hitTime,
+        holdDuration: n.holdDuration,
+        holdEndTime: n.holdEndTime,
+        isBreak: !!n.isBreak,
+        holding: false,
+        grayed: false,
+        holdGrade: null,
+        judged: false,
+      });
+    } else if (n.type === 'slide') {
+      out.push({
+        type: 'slide',
+        fromAngle: n.fromAngle,
+        toAngle: n.toAngle,
+        angle: n.toAngle,
+        targetAngle: n.toAngle,
+        direction: n.direction,
+        isReturn: !!n.isReturn,
+        hitTime: n.hitTime,
+        judged: false,
+      });
+    } else if (n.type === 'touch') {
+      out.push({
+        type: 'touch',
+        zone: n.zone,
+        zoneIndex: n.zoneIndex,
+        angle: n.angle,
+        targetAngle: n.angle,
+        isHold: !!n.isHold,
+        hitTime: n.hitTime,
+        judged: false,
+      });
     } else {
-      const type = random(['tap', 'tap', 'tap', 'hold', 'star']);
-      const s = t - NOTE_BUSY_MARGIN;
-      const e = t + NOTE_BUSY_MARGIN;
-
-      if (type === 'star') {
-        const startAngle = floor(random(8));
-        const direction = random() < 0.5 ? 1 : -1;
-        const targetAngle = (startAngle + direction + 8) % 8;
-        if (!isBusy(targetAngle, s, e)) {
-          chart.push({ type: 'star', startAngle, direction, angle: targetAngle, targetAngle, hitTime: t });
-          occupy(targetAngle, s, e);
-        }
-      } else {
-        const holdDuration = type === 'hold' ? HOLD_BEATS * BEAT_MS : 0;
-        const angle = pickFree(s, e + holdDuration);
-        if (angle !== -1) {
-          const n = { type, angle, targetAngle: angle, hitTime: t };
-          if (type === 'hold') {
-            n.holdDuration = holdDuration;
-            n.holdEndTime = t + holdDuration;
-            n.holding = false;
-            n.grayed = false;
-            n.holdGrade = null;
-          }
-          chart.push(n);
-          occupy(angle, s, e + holdDuration);
-        }
-      }
+      continue;
     }
-    t += 2 * BEAT_MS; // 每 2 拍一个音符
   }
 
-  return chart;
+  out.sort((a, b) => a.hitTime - b.hitTime);
+  return out;
 }
 
-/** 音符的飞行时间（star 用另一套） */
+/**
+ * 加载谱面（异步）。失败时退回空谱面，避免整局无法开始。
+ */
+async function loadChart(index) {
+  const src = CHART_SOURCES[index] || CHART_SOURCES[0];
+  chartLoading = true;
+  try {
+    const parsed = await SimaiChart.loadFromFile(src.url, src.level);
+    chartInfo = parsed;
+    chartNotes = buildChartFromSimai(parsed);
+
+    console.log(`[谱面] ${parsed.title} ${src.name} 载入完成：${chartNotes.length} 个音符，` +
+      `BPM ${parsed.bpm}，时长 ${(parsed.totalMs / 1000).toFixed(1)} 秒`);
+
+    if (parsed.warnings && parsed.warnings.length) {
+      const kinds = {};
+      for (const w of parsed.warnings) kinds[w.kind] = (kinds[w.kind] || 0) + 1;
+      console.warn('[谱面] 部分记号被跳过：', kinds);
+    }
+
+    chartLoading = false;
+    return true;
+  } catch (e) {
+    console.error('[谱面] 加载失败：', e);
+    chartInfo = null;
+    chartNotes = [];
+    chartLoading = false;
+    warnRuntime('谱面加载失败：' + (e && e.message ? e.message : e) +
+      '<br>请确认 assets/charts/ 下的 maidata.txt 存在。');
+    return false;
+  }
+}
+
+/** 音符的飞行时间（slide 用另一套） */
 function noteTravel(n) {
-  return n.type === 'star' ? starTravelTime() : noteTravelTime();
+  return n.type === 'slide' ? starTravelTime() : noteTravelTime();
 }
 
 /** 音符当前进度：0 = 刚出现，1 = 到达判定圈 */
@@ -743,15 +835,35 @@ function noteProgress(n, now) {
 }
 
 /**
+ * 内屏触摸点的位置（画在圆盘内侧）。
+ * 触摸是「内屏」，所以半径取判定圈的 45% 左右。
+ */
+const TOUCH_RADIUS_RATIO = 0.45;
+
+function touchPosition(zoneAngle) {
+  return polarPosition(zoneAngle, judgeRadius * TOUCH_RADIUS_RATIO);
+}
+
+/**
  * 音符当前在屏幕上的位置。
- * tap/hold 沿半径从圆心向外；star 沿判定圈弧线从 startAngle 滑向 targetAngle。
+ *   tap/hold ：沿半径从圆心向外飞向判定点
+ *   slide    ：沿判定圈弧线从 fromAngle 滑向 toAngle
+ *   touch    ：内屏，位置固定，只在到点时闪现
  */
 function notePosition(n, now) {
   const p = constrain(noteProgress(n, now), 0, 1);
-  if (n.type === 'star') {
-    const idx = n.startAngle + n.direction * p;
+
+  if (n.type === 'slide') {
+    const from = n.fromAngle ?? n.angle;
+    const to = n.toAngle ?? n.angle;
+    const idx = from + (to - from) * p;
     return polarPosition(idx, judgeRadius);
   }
+
+  if (n.type === 'touch') {
+    return touchPosition(n.angle);
+  }
+
   return polarPosition(n.angle, p * judgeRadius);
 }
 
@@ -798,18 +910,56 @@ function updateNotes(now) {
  */
 function drawNotes(now) {
   for (const n of notes) {
-    if (n.type === 'star') { drawStarNote(n, now); continue; }
+    if (n.type === 'slide') { drawSlideNote(n, now); continue; }
     if (n.type === 'hold') { drawHoldNote(n, now); continue; }
+    if (n.type === 'touch') { drawTouchNote(n, now); continue; }
 
-    // tap：从圆心沿指定方向向外移动（双压时变黄提示）
+    // tap：从圆心沿指定方向向外移动；break 用金色描边强调
     const pos = notePosition(n, now);
     push();
     noFill();
-    stroke(n.isDouble ? HOLD_COLOR : TAP_COLOR);
+    stroke(n.isBreak ? HOLD_COLOR : TAP_COLOR);
     strokeWeight(6);
     circle(pos.x, pos.y, 34);
     pop();
   }
+}
+
+/**
+ * 触摸音符（内屏）：在圆盘内侧画一个方形触摸标记。
+ * 离判定时刻越近，越亮。
+ */
+function drawTouchNote(n, now) {
+  const pos = touchPosition(n.angle);
+  const p = constrain(noteProgress(n, now), 0, 1);
+
+  // 刚出现时淡、快到点时亮
+  const alpha = p < 0 ? 0 : constrain(map(p, 0.6, 1, 60, 255), 0, 255);
+  if (alpha <= 0) return;
+
+  push();
+  noFill();
+  const c = color(TOUCH_COLOR);
+  c.setAlpha(alpha);
+  stroke(c);
+  strokeWeight(4);
+
+  // 手势覆盖在触摸点上时会「点亮」，给个视觉反馈
+  if (n.touching) {
+    fill(c);
+  }
+  rectMode(CENTER);
+  rect(pos.x, pos.y, 30, 30, 6);
+
+  // 区域文字（B3、C1 这种）
+  if (n.zone) {
+    noStroke();
+    fill(c);
+    textAlign(CENTER, CENTER);
+    textSize(11);
+    text(n.zone + (n.zoneIndex || ''), pos.x, pos.y + 30);
+  }
+  pop();
 }
 
 /**
@@ -848,13 +998,14 @@ function drawHoldNote(n, now) {
 }
 
 /**
- * star 音符：判定圈上的箭头轨道 + 圆润大星本体。
+ * slide 音符：判定圈上的箭头轨道 + 星星本体。
+ * 箭头从 fromAngle 指向 toAngle，指示滑动方向。
  */
-function drawStarNote(n, now) {
-  const startAngle = n.startAngle;
-  const direction = n.direction;
+function drawSlideNote(n, now) {
+  const from = n.fromAngle ?? n.angle;
+  const to = n.toAngle ?? n.angle;
 
-  // ---- 箭头轨道 ----
+  // ---- 箭头轨道：沿 from → to 的弧 ----
   push();
   noFill();
   strokeCap(ROUND);
@@ -864,14 +1015,16 @@ function drawStarNote(n, now) {
 
   const arrows = 5;
   const armLen = 16;
+  const dir = Math.sign(to - from) || 1;
+
   for (let k = 0; k < arrows; k++) {
     const t = (k + 0.5) / arrows;
-    const angIndex = startAngle + direction * t;
+    const angIndex = from + (to - from) * t;
     const angRad = angIndex * TWO_PI / 8 - PI / 2 + ROTATION_OFFSET;
     const x = centerX + cos(angRad) * judgeRadius;
     const y = centerY + sin(angRad) * judgeRadius;
 
-    const tangent = angRad + (direction > 0 ? HALF_PI : -HALF_PI);
+    const tangent = angRad + (dir > 0 ? HALF_PI : -HALF_PI);
     const tx = cos(tangent);
     const ty = sin(tangent);
 
@@ -885,7 +1038,7 @@ function drawStarNote(n, now) {
   }
   pop();
 
-  // ---- 星星本体 ----
+  // ---- 星星本体（沿弧线移动）----
   const pos = notePosition(n, now);
   drawStar(pos.x, pos.y, 26, 11);
 }
@@ -990,31 +1143,52 @@ function playJudgeSound(type) {
   blip(freq, dur, 0.16, 'sine');
 }
 
-/** 测试用：手工生成一个指定类型的音符（随机方向），按 t/h/s 触发 */
+/** 测试用：手工生成一个指定类型的音符（随机方向），按 t/h/s/x 触发 */
 function spawnOne(type) {
   const now = chartTimeMs();
   const hitTime = now + noteTravelTime();
-  if (type === 'star') {
-    const startAngle = floor(random(8));
-    const direction = random() < 0.5 ? 1 : -1;
+
+  if (type === 'slide') {
+    const from = floor(random(8));
+    const to = (from + 1) % 8;
     notes.push({
-      type: 'star', startAngle, direction,
-      angle: (startAngle + direction + 8) % 8,
-      targetAngle: (startAngle + direction + 8) % 8,
+      type: 'slide',
+      fromAngle: from,
+      toAngle: to,
+      angle: to,
+      targetAngle: to,
+      direction: 1,
       hitTime,
+      judged: false,
     });
-  } else {
-    const angle = floor(random(8));
-    const n = { type, angle, targetAngle: angle, hitTime };
-    if (type === 'hold') {
-      n.holdDuration = HOLD_BEATS * BEAT_MS;
-      n.holdEndTime = hitTime + n.holdDuration;
-      n.holding = false;
-      n.grayed = false;
-      n.holdGrade = null;
-    }
-    notes.push(n);
+    return;
   }
+
+  if (type === 'touch') {
+    const zone = random(['A', 'B', 'C', 'D', 'E']);
+    notes.push({
+      type: 'touch',
+      zone,
+      zoneIndex: floor(random(1, 9)),
+      angle: floor(random(8)),
+      targetAngle: 0,
+      isHold: false,
+      hitTime,
+      judged: false,
+    });
+    return;
+  }
+
+  const angle = floor(random(8));
+  const n = { type, angle, targetAngle: angle, hitTime, judged: false };
+  if (type === 'hold') {
+    n.holdDuration = beatMs(); // 默认一拍的时长
+    n.holdEndTime = hitTime + n.holdDuration;
+    n.holding = false;
+    n.grayed = false;
+    n.holdGrade = null;
+  }
+  notes.push(n);
 }
 
 function keyPressed() {
@@ -1032,7 +1206,8 @@ function keyPressed() {
 
   if (key === 't' || key === 'T') spawnOne('tap');
   if (key === 'h' || key === 'H') spawnOne('hold');
-  if (key === 's' || key === 'S') spawnOne('star');
+  if (key === 's' || key === 'S') spawnOne('slide');
+  if (key === 'x' || key === 'X') spawnOne('touch');
   if (key === 'd' || key === 'D') showDebug = !showDebug;
 }
 
@@ -1157,8 +1332,10 @@ function checkHandHits(now) {
     }
   }
 
-  // 星星挥动判定（优先于捏合，且不需要捏合）
-  checkStarSwipes(now);
+  // slide 挥动判定（优先于捏合，且不需要捏合）
+  checkSlideSwipes(now);
+  // 触摸判定：手掌划过内屏点（也不需要捏合）
+  checkTouchHits(now);
   // 长按可以被任何手接替（换手/手短暂丢失时不至于直接断）
   reassignHolds();
 
@@ -1180,10 +1357,10 @@ function checkHandHits(now) {
 }
 
 /**
- * 星星判定：手腕在判定圈附近、且角速度方向与星星一致、且速度够快时，判定为划过。
- * 这是「跟着箭头挥手臂」的核心——不要求捏合，所以星星不会再识别不到。
+ * slide 判定：手腕在判定圈附近、且角速度方向与滑动方向一致、且速度够快时，判定为划过。
+ * 这是「跟着箭头挥手臂」的核心——不要求捏合。
  */
-function checkStarSwipes(now) {
+function checkSlideSwipes(now) {
   for (const hand of hands) {
     const track = handSwipe(hand.id);
     if (!track) continue;
@@ -1193,16 +1370,17 @@ function checkStarSwipes(now) {
     if (abs(track.speed) < SWIPE_MIN_SPEED) continue;            // 划得太慢
 
     for (const n of notes) {
-      if (n.type !== 'star' || n.judged) continue;
+      if (n.type !== 'slide' || n.judged) continue;
 
       // 时间窗
       const diff = abs(now - n.hitTime);
       if (diff > JUDGE_WINDOWS.good) continue;
 
-      // 方向必须一致
-      if (track.speed * n.direction <= 0) continue;
+      // 方向必须和 from→to 一致
+      const dir = Math.sign((n.toAngle ?? n.angle) - (n.fromAngle ?? n.angle)) || 1;
+      if (track.speed * dir <= 0) continue;
 
-      // 手当前角度要贴着星星（星星此刻在 startAngle + direction*p）
+      // 手当前角度要贴着星星
       const starPos = notePosition(n, now);
       const d = dist(hand.points[0].x, hand.points[0].y, starPos.x, starPos.y);
       if (d > triggerRadius() * 1.35) continue;
@@ -1215,6 +1393,53 @@ function checkStarSwipes(now) {
       applyJudge(n, grade, now);
       break; // 一只手一次只吃一个星星
     }
+  }
+}
+
+/**
+ * 触摸判定（内屏）：手掌划过触摸点即判定，不要求捏合。
+ *
+ * 为什么这么做：
+ *   一首 lv6.5 的谱面有 24 个触摸音符，如果每个都要捏合，
+ *   手在内外圈之间来回跑根本来不及，而且会和外面的 tap 抢捏合事件。
+ *   所以触摸只看「手有没有盖住那个内屏点」——手掌划过就行。
+ *
+ * 判定条件（比外面宽松，防误触靠下面的去重保证）：
+ *   1. 手在触摸点附近（半径比较小，因为触摸点是内屏）
+ *   2. 在时间窗内
+ *   3. 同一个触摸音符只判一次
+ */
+const TOUCH_HIT_RATIO = 0.55;   // 触摸命中半径 = 判定圈 × 此比例（比外圈宽松）
+
+function checkTouchHits(now) {
+  if (!hands.length) return;
+
+  for (const n of notes) {
+    if (n.type !== 'touch' || n.judged) continue;
+
+    const diff = abs(now - n.hitTime);
+    if (diff > JUDGE_WINDOWS.good) continue;
+
+    const pos = touchPosition(n.angle);
+    const hitRadius = judgeRadius * TOUCH_HIT_RATIO;
+
+    // 任意一只手盖住触摸点就算
+    let hitHand = null;
+    for (const hand of hands) {
+      const w = hand.points[0];
+      if (!w || !Number.isFinite(w.x) || !Number.isFinite(w.y)) continue;
+      if (dist(w.x, w.y, pos.x, pos.y) <= hitRadius) { hitHand = hand; break; }
+    }
+
+    if (!hitHand) continue;
+
+    let grade;
+    if (diff <= JUDGE_WINDOWS.perfect) grade = 'perfect';
+    else if (diff <= JUDGE_WINDOWS.great) grade = 'great';
+    else grade = 'good';
+
+    n.touching = true;
+    applyJudge(n, grade, now);
   }
 }
 
@@ -1279,43 +1504,41 @@ function graspStart(hand, now) {
 }
 
 /**
- * 找离手最近、且处于判定窗口内、且未被判定的音符。
- * 星星优先交给挥动识别（checkStarSwipes），所以只有当附近没有 tap/hold 时
- * 才允许捏合吃掉星星——避免「想点红色音符却把星星判掉」。
+ * 找离手最近、且处于判定窗口内、且未被判定的 tap / hold 音符。
+ *
+ * 只处理 tap 和 hold：slide 交给挥动识别、touch 交给手掌覆盖识别，
+ * 三者互不抢占，避免「想点红色音符结果把星星判掉」。
  * 返回 { note, grade } 或 null。
  */
 function findJudgeTarget(handPos, now) {
   let best = null;
   let bestDist = Infinity;
-  let bestStar = null;
-  let bestStarDist = Infinity;
 
   for (const n of notes) {
     if (n.judged || n.holding) continue;
+    // 只吃 tap / hold
+    if (n.type !== 'tap' && n.type !== 'hold') continue;
     if (abs(now - n.hitTime) > JUDGE_WINDOWS.good) continue;
 
     const pos = notePosition(n, now);
     const d = dist(handPos.x, handPos.y, pos.x, pos.y);
     if (d >= triggerRadius()) continue;
 
-    if (n.type === 'star') {
-      if (d < bestStarDist) { bestStarDist = d; bestStar = n; }
-    } else if (d < bestDist) {
+    if (d < bestDist) {
       bestDist = d;
       best = n;
     }
   }
 
-  const picked = best || bestStar;
-  if (!picked) return null;
+  if (!best) return null;
 
-  const diff = abs(now - picked.hitTime);
+  const diff = abs(now - best.hitTime);
   let grade;
   if (diff <= JUDGE_WINDOWS.perfect) grade = 'perfect';
   else if (diff <= JUDGE_WINDOWS.great) grade = 'great';
   else grade = 'good';
 
-  return { note: picked, grade };
+  return { note: best, grade };
 }
 
 /** 键盘输入用：按角度找目标直接判定 */
@@ -1610,14 +1833,14 @@ function startGame() {
   missEffects = [];
   emptyEffects = [];
 
-  // 谱面：开局一次性生成
-  chartNotes = buildChart();
-  spawnCursor = 0;
-  notes = [];
-
   updateScore();
   updateJudgeHud();
   updateCombo();
+
+  // 谱面：已经在页面启动时异步载入（见 bootstrapChart）
+  // 这里不再重新生成，直接用载入好的 chartNotes，保证时间轴稳定
+  spawnCursor = 0;
+  notes = [];
 
   // 摄像头 + 手势模型（只创建一次，避免重复开流）
   if (!video) {
@@ -1636,19 +1859,38 @@ function startGame() {
   // 音效在这里懒加载：用户点击属于合法手势，AudioContext 才能正常创建
   ensureSounds();
 
-  // 播放歌曲（从头开始）
-  audioStartWall = millis();
+  // 播放歌曲。
+  //
+  // 关于起始位置：
+  //   谱面第 0 拍对应歌曲第 chartOffsetMs 毫秒（通常 40 秒左右，是前奏长度）。
+  //   如果从 0 开始播，开局要干等 40 秒才见到音符，体验很差。
+  //   所以直接从「谱面开始前 LEAD_IN_MS」处切入，让第一个音符在 3 秒后出现。
+  //
+  // 关于 seek 的时机：
+  //   必须在 play() 之后再设 currentTime，否则部分浏览器会把它重置为 0。
+  //   所以先 play()，再 seek，再开始计时。
+  const startAtMs = Math.max(0, chartOffsetMs - LEAD_IN_MS);
+
+  audioStartWall = millis() - startAtMs; // 兜底时钟：把已跳过的部分补回去
   clockMode = 'audio';
+  seekTargetMs = startAtMs;
+  seekDoneAt = 0;
+
   if (songReady()) {
-    song.currentTime = 0;
     const p = song.play();
-    if (p && typeof p.catch === 'function') {
-      p.catch((e) => {
-        // 自动播放被拒时退回系统时钟，画面照常能玩
+    const doSeek = () => {
+      try { song.currentTime = startAtMs / 1000; } catch (e) { /* 忽略 */ }
+      seekDoneAt = millis();
+    };
+    // play() 返回 promise 时等它 resolve 再 seek，否则立即 seek
+    if (p && typeof p.then === 'function') {
+      p.then(doSeek, (e) => {
         console.warn('[音乐] 播放被拒绝，改用系统时钟', e);
         clockMode = 'wall';
-        audioStartWall = millis();
+        audioStartWall = millis() - startAtMs;
       });
+    } else {
+      doSeek();
     }
     songStarted = true;
   } else {
@@ -1685,13 +1927,38 @@ function pauseGame() {
 function resumeGame() {
   if (!gameStarted) { hide('pause'); return; }
   paused = false;
-  // 从冻结的位置继续播放
+
+  // 恢复策略：
+  //   先尝试把音乐 seek 回暂停位置。但 seek 在部分环境（含无头浏览器）不生效，
+  //   所以紧接着用「实际探测」的方式确认：如果 200ms 后音乐位置明显落后于
+  //   pausedRawTime，就切到系统时钟兜底，保证时间轴不回退。
   if (song && songStarted && clockMode === 'audio') {
+    const target = pausedRawTime;
     try {
-      song.currentTime = pausedRawTime / 1000;
+      song.currentTime = target / 1000;
       const p = song.play();
+
+      // 记录兜底基准：即使音频不跟随，系统时钟也能维持正确时间
+      audioStartWall = millis() - target;
+
+      const verify = () => {
+        if (!gameStarted || paused) return;
+        const actual = songCurrentTime() * 1000;
+        // 落后超过 800ms 说明 seek 没生效
+        if (actual < target - 800) {
+          console.warn('[音乐] seek 未生效（实际 ' + Math.round(actual) +
+            'ms，期望 ' + Math.round(target) + 'ms），改用系统时钟');
+          clockMode = 'wall';
+          audioStartWall = millis() - target;
+        }
+      };
+      setTimeout(verify, 250);
+
       if (p && typeof p.catch === 'function') {
-        p.catch(() => { clockMode = 'wall'; audioStartWall = millis() - pausedRawTime; });
+        p.catch(() => {
+          clockMode = 'wall';
+          audioStartWall = millis() - target;
+        });
       }
     } catch (e) {
       clockMode = 'wall';
@@ -1784,6 +2051,103 @@ function bindSettingsUI() {
 
   const beatBox = document.getElementById('beat-indicator');
   if (beatBox) beatBox.addEventListener('click', () => { if (calibrating) tapCalibration(); });
+
+  // ---- 谱面选择 ----
+  const chartSelect = document.getElementById('chart-select');
+  if (chartSelect) {
+    // 填充选项
+    chartSelect.innerHTML = CHART_SOURCES
+      .map((s, i) => `<option value="${i}">${s.name}</option>`)
+      .join('');
+    chartSelect.value = String(settings.chartIndex);
+    chartSelect.addEventListener('change', async () => {
+      const idx = Number(chartSelect.value);
+      settings.chartIndex = idx;
+      saveSettings();
+      await loadChart(idx);
+      syncChartOffsetUI();
+      showToast('已切换到 ' + CHART_SOURCES[idx].name, 2000);
+    });
+  }
+
+  // ---- 谱面偏移滑杆 ----
+  const offSlider = document.getElementById('chart-offset-slider');
+  const offValue = document.getElementById('chart-offset-value');
+  if (offSlider) {
+    offSlider.value = chartOffsetMs;
+    if (offValue) offValue.textContent = chartOffsetMs;
+    offSlider.addEventListener('input', () => {
+      chartOffsetMs = Number(offSlider.value);
+      if (offValue) offValue.textContent = chartOffsetMs;
+      saveSettings();
+    });
+  }
+
+  // ---- 自动对齐按钮 ----
+  const alignBtn = document.getElementById('btn-auto-align');
+  if (alignBtn) alignBtn.addEventListener('click', runAutoAlign);
+}
+
+/** 把当前谱面选择同步到下拉框 */
+function syncChartSelect() {
+  const sel = document.getElementById('chart-select');
+  if (sel) sel.value = String(settings.chartIndex);
+}
+
+/** 同步谱面偏移 UI */
+function syncChartOffsetUI() {
+  const slider = document.getElementById('chart-offset-slider');
+  const value = document.getElementById('chart-offset-value');
+  if (slider) slider.value = chartOffsetMs;
+  if (value) value.textContent = Math.round(chartOffsetMs);
+
+  // 谱面最长 2 分 16 秒，歌曲最多 3 分半，偏移上限按歌曲时长给
+  if (slider) {
+    const maxOff = Math.max(0, songDurationMs() - (chartInfo ? chartInfo.totalMs : 0));
+    slider.max = Math.round(maxOff);
+  }
+}
+
+/** 自动对齐：分析音频 + 匹配谱面，算出 chartOffsetMs */
+async function runAutoAlign() {
+  const status = document.getElementById('align-status');
+  const setStatus = (t) => { if (status) status.textContent = t; };
+
+  if (!chartInfo || !chartInfo.notes.length) {
+    setStatus('谱面还没载入，无法对齐');
+    return;
+  }
+  if (!songReady()) {
+    setStatus('音乐还没载入，无法对齐');
+    return;
+  }
+
+  const btn = document.getElementById('btn-auto-align');
+  if (btn) btn.disabled = true;
+  setStatus('正在分析音频…（首次需要几秒）');
+
+  try {
+    const result = await AudioAlign.autoAlign(
+      'assets/songs/song.mp3',
+      chartInfo,
+      (msg) => setStatus(msg)
+    );
+
+    chartOffsetMs = result.offsetMs;
+    saveSettings();
+    syncChartOffsetUI();
+
+    setStatus(
+      `对齐完成：谱面从歌曲第 ${(result.offsetMs / 1000).toFixed(2)} 秒开始，` +
+      `${result.matched}/${result.total} 个音符踩在鼓点上（${(result.matchRate * 100).toFixed(1)}%）。\n` +
+      `如果感觉还是偏，用下面的滑杆微调。`
+    );
+  } catch (e) {
+    console.error('[对齐] 失败：', e);
+    setStatus('对齐失败：' + (e && e.message ? e.message : e));
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 function startCalibration() {

@@ -432,6 +432,17 @@ input[type="range"]::-moz-range-thumb {
   margin-top: 6px;
 }
 
+/* 谱面对齐的状态文字（可能有多行） */
+#align-status {
+  color: var(--subtext);
+  font-size: 13px;
+  line-height: 1.7;
+  text-align: center;
+  margin: 10px 0 0;
+  white-space: pre-line;
+  min-height: 20px;
+}
+
 /* --------------------------------------------------------------------------
    5. #game 游戏
    -------------------------------------------------------------------------- */

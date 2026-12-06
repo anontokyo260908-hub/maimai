@@ -122,6 +122,26 @@
         <div id="calibrate-result"></div>
       </div>
 
+      <!-- 谱面对齐 -->
+      <div class="calibrate">
+        <h3>谱面自动对齐</h3>
+        <p class="calibrate-tip">
+          街机版把歌剪成约 2 分 16 秒，完整版 mp3 是 3 分半，两者对不上。<br>
+          点下面的按钮，自动算出谱面应该从歌曲的第几秒开始。
+        </p>
+        <div class="setting-row" style="margin-bottom:14px">
+          <label for="chart-select">谱面</label>
+          <select id="chart-select"></select>
+        </div>
+        <button id="btn-auto-align">自动对齐</button>
+        <div id="align-status"></div>
+        <div class="setting-row" style="margin-top:14px">
+          <label for="chart-offset-slider">谱面起始偏移 (ms)</label>
+          <input type="range" id="chart-offset-slider" min="0" max="90000" step="50" value="0">
+          <span id="chart-offset-value">0</span>
+        </div>
+      </div>
+
     </div>
   </section>
 
@@ -179,6 +199,8 @@
     <button id="btn-restart">重新开始</button>
     </section>
 
+  <script src="js/chart.js"></script>
+  <script src="js/align.js"></script>
   <script src="js/main.js"></script>
   <script src="js/game.js"></script>
 </body>
