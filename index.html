@@ -140,6 +140,30 @@
         <p class="setting-hint">拖到 0 可关闭摄像头画面。手势识别仍会工作。</p>
       </div>
 
+      <!-- ===== 音量 ===== -->
+      <div class="settings-group">
+        <h3 class="group-title">音量</h3>
+
+        <div class="setting-row">
+          <label for="music-volume-slider">音乐音量</label>
+          <input type="range" id="music-volume-slider" min="0" max="100" step="5" value="70">
+          <span id="music-volume-value">70%</span>
+        </div>
+
+        <div class="setting-row">
+          <label for="sfx-volume-slider">音效音量</label>
+          <input type="range" id="sfx-volume-slider" min="0" max="100" step="5" value="85">
+          <span id="sfx-volume-value">85%</span>
+        </div>
+        <p class="setting-hint">
+          听不清判定音 → 调高<b>音效</b>或调低<b>音乐</b>。<br>
+          判定瞬间音乐会短暂压低一点，让音效更突出。
+        </p>
+
+        <button id="btn-test-sound">试听判定音</button>
+        <div id="sound-test-status"></div>
+      </div>
+
       <!-- ===== 校准 ===== -->
       <div class="settings-group">
         <h3 class="group-title">延迟校准</h3>

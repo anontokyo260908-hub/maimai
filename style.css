@@ -489,6 +489,32 @@ input[type="range"]::-moz-range-thumb {
   border-radius: 10px;
 }
 
+#btn-test-sound {
+  display: block;
+  width: 100%;
+  margin-top: 12px;
+  background: transparent;
+  border: 1px solid var(--hold);
+  color: var(--hold);
+  padding: 10px 20px;
+  border-radius: 10px;
+  opacity: 0.9;
+}
+
+#btn-test-sound:hover {
+  transform: scale(1.02);
+  filter: brightness(1.25);
+  box-shadow: 0 0 14px rgba(255, 213, 74, 0.35);
+}
+
+#sound-test-status {
+  color: var(--subtext);
+  font-size: 12px;
+  text-align: center;
+  margin-top: 8px;
+  min-height: 16px;
+}
+
 #btn-auto-align:hover:not(:disabled) {
   transform: scale(1.02);
   filter: brightness(1.25);

@@ -194,6 +194,8 @@ const settings = {
   chartOffsetMs: 0,   // 谱面起始偏移(ms)：谱面第 0 拍 = 歌曲第几毫秒
   cameraAlpha: 255,   // 摄像头背景透明度 0~255
   chartIndex: SETTINGS_DEFAULT_CHART, // 使用哪个谱面
+  musicVolume: 0.7,   // 音乐音量 0~1
+  sfxVolume: 0.85,    // 音效音量 0~1
 };
 
 function loadSettings() {
@@ -210,6 +212,8 @@ function loadSettings() {
     if (typeof saved.chartOffsetMs === 'number') {
       settings.chartOffsetMs = constrain(saved.chartOffsetMs, -5000, 200000);
     }
+    if (typeof saved.musicVolume === 'number') settings.musicVolume = constrain(saved.musicVolume, 0, 1);
+    if (typeof saved.sfxVolume === 'number') settings.sfxVolume = constrain(saved.sfxVolume, 0, 1);
   } catch (e) {
     console.warn('[设置] 读取失败，使用默认值', e);
   }
@@ -735,6 +739,36 @@ function requestStart(fromResult) {
 }
 
 function draw() {
+  try {
+    drawFrame();
+  } catch (e) {
+    // 关键防御：任何一帧里的异常都不能让整个渲染循环停下。
+    // 之前出现过一个「变量未定义」的笔误，导致每帧都抛异常，
+    // 表现就是画面完全静止（而音乐还在放）。
+    // 这里捕获后只打印一次，画面继续跑，至少不会卡死。
+    reportFrameError(e);
+  }
+}
+
+let lastFrameErrorMsg = '';
+let frameErrorCount = 0;
+
+function reportFrameError(e) {
+  const msg = (e && e.message) ? e.message : String(e);
+  frameErrorCount++;
+  // 同样的错误只打印前 3 次，避免刷屏
+  if (msg !== lastFrameErrorMsg || frameErrorCount <= 3) {
+    console.error('[渲染] 第 ' + frameErrorCount + ' 次异常：', e);
+    lastFrameErrorMsg = msg;
+  }
+  // 次数过多说明有持续性 bug，明确提示用户
+  if (frameErrorCount === 200 && typeof warnRuntime === 'function') {
+    warnRuntime('渲染出现持续异常（' + msg + '），游戏可能显示不正常。<br>' +
+      '请按 F12 查看控制台红色报错，把第一条发给开发者。');
+  }
+}
+
+function drawFrame() {
   background(11, 11, 20); // --bg #0b0b14
   discRadius = min(width, height) * 0.30;
   judgeRadius = min(width, height) * 0.38;
@@ -1323,8 +1357,18 @@ function drawStar(cx, cy, outerR, innerR) {
 // 用 AudioContext 直接画短促的音量包络。好处是：
 //   · 不依赖 p5.sound，file:// 也能用
 //   · 不会像 Oscillator 那样泄漏节点（每次播放都自建自销毁）
+//
+// 音量结构（很重要）：
+//   masterGain  ── 总音量
+//        └─ sfxGain ── 音效总线（判定音、长按音都走这里）
+//
+// 以前音效小的原因不只是数值低，还因为它和音乐「抢」同一路输出，
+// 而音乐是全音量。现在音效有独立增益，并且判定时会自动把音乐压低一点
+// （ducking / 闪避），保证判定音听得见。
 
 let audioCtx = null;
+let masterGain = null;   // 总音量
+let sfxGain = null;      // 音效总线
 
 /** 懒创建 AudioContext：必须在用户手势之后调用，否则会被浏览器挂起 */
 function ensureSounds() {
@@ -1336,24 +1380,66 @@ function ensureSounds() {
     const Ctx = window.AudioContext || window.webkitAudioContext;
     if (!Ctx) { console.warn('[音效] 浏览器不支持 WebAudio，静音运行'); return; }
     audioCtx = new Ctx();
+
+    // 建音量总线：master -> destination，sfx -> master
+    masterGain = audioCtx.createGain();
+    masterGain.gain.value = 1.0;
+    masterGain.connect(audioCtx.destination);
+
+    sfxGain = audioCtx.createGain();
+    sfxGain.gain.value = settings.sfxVolume;
+    sfxGain.connect(masterGain);
+
     if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
-    console.log('[音效] AudioContext 就绪，状态', audioCtx.state);
+    console.log('[音效] AudioContext 就绪，状态', audioCtx.state,
+                '音效音量', settings.sfxVolume.toFixed(2));
   } catch (e) {
     console.warn('[音效] 创建 AudioContext 失败，静音运行', e);
     audioCtx = null;
   }
 }
 
+/** 把当前设置里的音量应用到各路增益 */
+function applyVolumes() {
+  if (sfxGain && audioCtx) {
+    sfxGain.gain.setTargetAtTime(settings.sfxVolume, audioCtx.currentTime, 0.01);
+  }
+  if (song) {
+    try { song.volume = settings.musicVolume; } catch (e) { /* 忽略 */ }
+  }
+}
+
+/**
+ * 判定瞬间压低音乐，让音效更清楚（持续 120ms 后恢复）。
+ * 这是音游常见的「闪避」处理，比单纯提高音效音量更自然。
+ */
+let duckTimer = 0;
+function duckMusic() {
+  if (!song) return;
+  const target = settings.musicVolume;
+  const ducked = target * 0.55;
+  try {
+    song.volume = ducked;
+  } catch (e) { return; }
+  if (duckTimer) clearTimeout(duckTimer);
+  duckTimer = setTimeout(() => {
+    try { song.volume = target; } catch (e) { /* 忽略 */ }
+    duckTimer = 0;
+  }, 120);
+}
+
 /**
  * 播放一个带包络的音。
- * @param {number} freq 频率 Hz
+ * @param {number} freq 起始频率 Hz
  * @param {number} dur  时长 秒
- * @param {number} vol  音量 0~1
- * @param {string} type 波形
+ * @param {number} vol  音量 0~1（相对 sfxGain 的局部音量）
+ * @param {string} type 波形 sine / triangle / square / sawtooth
+ * @param {object} opts 可选：{ slideTo, attack, sfx }
  */
-function blip(freq, dur, vol, type) {
+function blip(freq, dur, vol, type, opts) {
   if (!audioCtx) return;
   try {
+    const o = opts || {};
     const t = audioCtx.currentTime;
     const osc = audioCtx.createOscillator();
     const gain = audioCtx.createGain();
@@ -1361,12 +1447,26 @@ function blip(freq, dur, vol, type) {
     osc.type = type || 'sine';
     osc.frequency.setValueAtTime(freq, t);
 
-    // 极快起音 + 指数衰减，听起来像「嗒」
-    gain.gain.setValueAtTime(0, t);
-    gain.gain.linearRampToValueAtTime(vol, t + 0.002);
+    // 可选滑音：判定音往上挑一下，听着更「爽」
+    if (o.slideTo) {
+      osc.frequency.exponentialRampToValueAtTime(o.slideTo, t + Math.min(dur, 0.08));
+    }
+
+    const attack = o.attack !== undefined ? o.attack : 0.001;
+
+    // 起音 + 指数衰减
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.linearRampToValueAtTime(vol, t + attack);
     gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
 
-    osc.connect(gain).connect(audioCtx.destination);
+    // 走音效总线，受「音效音量」控制
+    const bus = (o.sfx === false) ? masterGain : sfxGain;
+    if (bus) {
+      osc.connect(gain).connect(bus);
+    } else {
+      osc.connect(gain).connect(audioCtx.destination);
+    }
+
     osc.start(t);
     osc.stop(t + dur + 0.02);
 
@@ -1379,14 +1479,57 @@ function blip(freq, dur, vol, type) {
   }
 }
 
+/** 长按期间的持续「嗒」声 */
 function playHoldTick() {
-  blip(TICK_BASE_FREQ + random(-TICK_VARIATION, TICK_VARIATION), 0.05, 0.05, 'triangle');
+  blip(TICK_BASE_FREQ + random(-TICK_VARIATION, TICK_VARIATION), 0.05, 0.10, 'triangle');
 }
 
+/**
+ * 判定音效。
+ *
+ * 音量整体比之前提高一倍多（原来 0.14~0.18 太轻，被音乐盖住听不见）。
+ * 同时叠一层短促的「咔」声（噪声感），让判定有点击感，而不只是一个音调。
+ */
 function playJudgeSound(type) {
-  const freq = { perfect: 880, great: 660, good: 440, miss: 220 }[type];
-  const dur = type === 'miss' ? 0.18 : 0.12;
-  blip(freq, dur, 0.16, 'sine');
+  duckMusic();  // 判定瞬间压低音乐，保证听得见
+
+  switch (type) {
+    case 'perfect':
+      // 双音 + 一击短促高频，清脆有力
+      blip(1046, 0.12, 0.42, 'sine', { slideTo: 1568 });
+      blip(2093, 0.06, 0.22, 'sine');
+      blip(3136, 0.03, 0.10, 'triangle');
+      break;
+    case 'great':
+      blip(880, 0.11, 0.36, 'sine', { slideTo: 1046 });
+      blip(1760, 0.04, 0.12, 'triangle');
+      break;
+    case 'good':
+      blip(587, 0.11, 0.32, 'sine');
+      break;
+    case 'miss':
+      // 下滑音，听起来像「掉了」
+      blip(320, 0.24, 0.38, 'sawtooth', { slideTo: 110 });
+      break;
+    default:
+      blip(660, 0.10, 0.32, 'sine');
+  }
+}
+
+/** 连击里程碑音效（每 50 连响一下） */
+function playComboSound(comboCount) {
+  if (comboCount % 50 !== 0) return;
+  blip(1318, 0.09, 0.28, 'sine');
+  setTimeout(() => blip(1760, 0.11, 0.28, 'sine'), 60);
+}
+
+/** 长按开始 / 结束的提示音 */
+function playHoldStartSound() {
+  blip(880, 0.06, 0.24, 'triangle', { slideTo: 1100 });
+}
+
+function playHoldDoneSound() {
+  blip(1100, 0.09, 0.30, 'sine', { slideTo: 1400 });
 }
 
 /** 测试用：手工生成一个指定类型的音符（随机方向），按 t/h/s/x 触发 */
@@ -1640,7 +1783,7 @@ function checkSlideSwipes(judgeNow) {
       else if (diff <= JUDGE_WINDOWS.great) grade = 'great';
       else grade = 'good';
 
-      applyJudge(n, grade, now);
+      applyJudge(n, grade, posNow);
       break; // 一只手一次只吃一个星星
     }
   }
@@ -1816,6 +1959,7 @@ function applyJudge(note, type, now) {
   maxCombo = max(maxCombo, combo);
   updateScore();
   updateCombo();
+  playComboSound(combo);
 
   const pos = notePosition(note, now === undefined ? chartTimeMs() : now);
   spawnHitEffect(pos.x, pos.y, JUDGE_COLORS[type]);
@@ -1853,6 +1997,7 @@ function startHold(note, grade, handId) {
   note.grayed = false;
   note.holdGrade = grade;
   holdTracker[handId] = note;
+  playHoldStartSound();
 }
 
 /**
@@ -1862,6 +2007,7 @@ function completeHold(handId) {
   const note = holdTracker[handId];
   if (!note) return;
   delete holdTracker[handId];
+  playHoldDoneSound();
   applyJudge(note, note.holdGrade || 'good');
 }
 
@@ -2128,6 +2274,9 @@ function startGame() {
   seekDoneAt = 0;
 
   if (songReady()) {
+    // 应用音乐音量（设置里可能改过）
+    try { song.volume = settings.musicVolume; } catch (e) { /* 忽略 */ }
+
     const p = song.play();
     const doSeek = () => {
       try { song.currentTime = startAtMs / 1000; } catch (e) { /* 忽略 */ }
@@ -2297,6 +2446,63 @@ function bindSettingsUI() {
       settings.cameraAlpha = Number(camSlider.value);
       if (camValue) camValue.textContent = Math.round(settings.cameraAlpha / 255 * 100) + '%';
       saveSettings();
+    });
+  }
+
+  // ---- 音乐音量 ----
+  const musicSlider = document.getElementById('music-volume-slider');
+  const musicValue = document.getElementById('music-volume-value');
+  if (musicSlider) {
+    musicSlider.value = Math.round(settings.musicVolume * 100);
+    if (musicValue) musicValue.textContent = Math.round(settings.musicVolume * 100) + '%';
+    musicSlider.addEventListener('input', () => {
+      settings.musicVolume = Number(musicSlider.value) / 100;
+      if (musicValue) musicValue.textContent = musicSlider.value + '%';
+      applyVolumes();
+      saveSettings();
+    });
+  }
+
+  // ---- 音效音量 ----
+  const sfxSlider = document.getElementById('sfx-volume-slider');
+  const sfxValue = document.getElementById('sfx-volume-value');
+  if (sfxSlider) {
+    sfxSlider.value = Math.round(settings.sfxVolume * 100);
+    if (sfxValue) sfxValue.textContent = Math.round(settings.sfxVolume * 100) + '%';
+    sfxSlider.addEventListener('input', () => {
+      settings.sfxVolume = Number(sfxSlider.value) / 100;
+      if (sfxValue) sfxValue.textContent = sfxSlider.value + '%';
+      ensureSounds();     // 可能还没创建，先确保存在
+      applyVolumes();
+      saveSettings();
+    });
+    // 松手时试听一下，方便调音量
+    sfxSlider.addEventListener('change', () => {
+      ensureSounds();
+      playJudgeSound('perfect');
+    });
+  }
+
+  // ---- 试听判定音 ----
+  const testBtn = document.getElementById('btn-test-sound');
+  const testStatus = document.getElementById('sound-test-status');
+  if (testBtn) {
+    testBtn.addEventListener('click', () => {
+      ensureSounds();
+      if (!audioCtx) {
+        if (testStatus) testStatus.textContent = '音频无法初始化';
+        return;
+      }
+      if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+      // 依次播放四种判定音，方便对比音量
+      playJudgeSound('perfect');
+      setTimeout(() => playJudgeSound('great'), 350);
+      setTimeout(() => playJudgeSound('good'), 700);
+      setTimeout(() => playJudgeSound('miss'), 1050);
+      if (testStatus) {
+        testStatus.textContent = '已播放：PERFECT → GREAT → GOOD → MISS';
+        setTimeout(() => { if (testStatus) testStatus.textContent = ''; }, 2500);
+      }
     });
   }
 
