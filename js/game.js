@@ -115,22 +115,32 @@ function rawTimeMs() {
 }
 
 /**
- * 谱面时间（毫秒）= 音乐时间 - 判定延迟 - 谱面起始偏移。
+ * 谱面时间（毫秒）：音符「应在何时到达判定圈」。
  *
- * 三个时间量各有分工，别混：
- *   settings.offset  判定延迟补偿（手比画面慢多少）—— 只影响判定，不影响音符位置
- *   chartOffsetMs    谱面起始偏移（谱面第 0 拍 = 歌曲第几毫秒）—— 影响谱面整体落点
- *
- * 起始偏移可以是负数：表示谱面第 0 拍比歌曲开头还早（歌曲被剪过前奏时会出现），
- * 此时前几个音符会来不及显示，属正常，直接从音乐当前位置开始。
+ * 只由音乐时间和谱面起始偏移决定，【不包含】判定偏移。
+ * 这样音符的视觉位置永远严格跟随音乐，玩家看到的就是真实时刻。
  */
 function chartTimeMs() {
-  return rawTimeMs() - settings.offset - chartOffsetMs;
+  return rawTimeMs() - chartOffsetMs;
 }
 
-/** 暂停时用来画静止画面的时间（就是冻结的谱面时间） */
+/**
+ * 判定时间（毫秒）：用来和音符的 hitTime 比较，决定 PERFECT/GREAT/GOOD。
+ *
+ * = 谱面时间 + 判定偏移
+ *
+ * 判定偏移（settings.judgeOffset）按音游惯例：
+ *   正值 -> 判定提前（觉得「我按准了却判晚了」就把值调大）
+ *   负值 -> 判定延后
+ * 它只影响「什么时候算命中」，不影响音符画在哪、飞到哪。
+ */
+function judgeTimeMs() {
+  return chartTimeMs() + settings.judgeOffset;
+}
+
+/** 暂停时用来画静止画面的时间（音符位置用，不含判定偏移） */
 function pausedNow() {
-  return pausedRawTime - settings.offset - chartOffsetMs;
+  return pausedRawTime - chartOffsetMs;
 }
 
 /** 当前谱面的 BPM */
@@ -143,14 +153,29 @@ function beatMs() {
   return 60000 / chartBpm();
 }
 
-/** 当前设置下的 tap/hold 飞行时间 */
-function noteTravelTime() {
-  return BASE_NOTE_TRAVEL * (5 / settings.speed);
+/**
+ * 流速 1~10 映射到飞行时间。
+ *
+ * 不用简单的 5/speed：那样 1 档要飞 10 秒（看不过来）、10 档只飞 1 秒（来不及反应）。
+ * 改用指数曲线，让每一档的「观感变化」接近相等：
+ *   1 档 ≈ 4.0 秒（很慢，适合新手认音符）
+ *   5 档 ≈ 2.0 秒（默认）
+ *   10 档 ≈ 1.0 秒（很快，接近高难谱面手感）
+ */
+function travelBaseBySpeed(speed) {
+  const s = constrain(speed, 1, 10);
+  // speed=5 时为 1.0；speed=1 时约 2.0；speed=10 时约 0.5
+  return Math.pow(2, (5 - s) / 4.5);
 }
 
-/** 当前设置下的 star 滑动时间 */
+/** 当前设置下的 tap/hold 飞行时间 */
+function noteTravelTime() {
+  return BASE_NOTE_TRAVEL * travelBaseBySpeed(settings.speed);
+}
+
+/** 当前设置下的 slide 滑动时间 */
 function starTravelTime() {
-  return BASE_STAR_TRAVEL * (5 / settings.speed);
+  return BASE_STAR_TRAVEL * travelBaseBySpeed(settings.speed);
 }
 
 /** 歌曲总时长（毫秒），未加载时按 2 分钟兜底 */
@@ -164,24 +189,26 @@ function songDurationMs() {
 // ---------------------------------------------------------------------------
 const SETTINGS_KEY = 'maimai-gesture-settings';
 const settings = {
-  speed: 5,          // 流速 1~10
-  offset: 0,         // 判定延迟补偿(ms)，正值 = 判定延后
-  cameraAlpha: 255,  // 摄像头背景透明度 0~255
+  speed: 5,           // 流速 1~10（越大音符飞得越快）
+  judgeOffset: 0,     // 判定偏移(ms)：正值 = 判定提前，负值 = 判定延后
+  chartOffsetMs: 0,   // 谱面起始偏移(ms)：谱面第 0 拍 = 歌曲第几毫秒
+  cameraAlpha: 255,   // 摄像头背景透明度 0~255
   chartIndex: SETTINGS_DEFAULT_CHART, // 使用哪个谱面
-  chartOffsetMs: 0,  // 谱面起始偏移(ms)
 };
 
 function loadSettings() {
   try {
     const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}');
     if (typeof saved.speed === 'number') settings.speed = constrain(saved.speed, 1, 10);
-    if (typeof saved.offset === 'number') settings.offset = constrain(saved.offset, -200, 200);
+    // 兼容旧字段名 offset
+    const jo = typeof saved.judgeOffset === 'number' ? saved.judgeOffset : saved.offset;
+    if (typeof jo === 'number') settings.judgeOffset = constrain(jo, -300, 300);
     if (typeof saved.cameraAlpha === 'number') settings.cameraAlpha = constrain(saved.cameraAlpha, 0, 255);
     if (typeof saved.chartIndex === 'number') {
       settings.chartIndex = constrain(saved.chartIndex, 0, CHART_SOURCES.length - 1);
     }
     if (typeof saved.chartOffsetMs === 'number') {
-      settings.chartOffsetMs = constrain(saved.chartOffsetMs, 0, 120000);
+      settings.chartOffsetMs = constrain(saved.chartOffsetMs, -5000, 200000);
     }
   } catch (e) {
     console.warn('[设置] 读取失败，使用默认值', e);
@@ -613,7 +640,11 @@ function draw() {
     return;
   }
 
+  // 两个时间基准，各司其职：
+  //   now      音符位置（严格跟随音乐，不含判定偏移）
+  //   judgeNow 判定时刻（含判定偏移，用于比较 hitTime）
   const now = chartTimeMs();
+  const judgeNow = judgeTimeMs();
 
   drawDisc();
   drawJudgePoints();
@@ -627,7 +658,7 @@ function draw() {
   // 手势：更新 → 悬停特效 → 命中检测
   updateHands();
   drawHover();
-  checkHandHits(now);
+  checkHandHits(judgeNow);
 
   // 长按期间持续「嗒」声
   if (Object.keys(holdTracker).length > 0 && millis() - lastHoldTick > HOLD_TICK_INTERVAL) {
@@ -873,7 +904,12 @@ function polarPosition(angleIndex, radius) {
 }
 
 /**
- * 推进谱面：按 chartTime 生成音符，处理超时 miss。
+ * 推进谱面：按谱面时间生成音符，按判定时间处理超时 miss。
+ *
+ * 两个时间各管一摊：
+ *   now      决定音符什么时候飞出来（视觉，严格跟音乐）
+ *   judgeNow 决定什么时候算错过去（判定，含判定偏移）
+ * 否则把判定偏移调大时，音符还没飞到就被判 MISS 了。
  */
 function updateNotes(now) {
   // 生成：飞行时间之外的音符先不上场
@@ -883,23 +919,25 @@ function updateNotes(now) {
     spawnCursor++;
   }
 
+  const judgeNow = judgeTimeMs();
+
   // 倒序便于 splice
   for (let i = notes.length - 1; i >= 0; i--) {
     const n = notes[i];
 
     if (n.type === 'hold') {
       if (n.holding) continue;                    // 正被按住，等 completeHold
-      if (now > n.holdEndTime) {                  // 尾部过完还没按 → miss
+      if (judgeNow > n.holdEndTime) {              // 尾部过完还没按 → miss
         applyMiss(n);
         continue;
       }
-      if (!n.grayed && now > n.hitTime + JUDGE_WINDOWS.good) {
+      if (!n.grayed && judgeNow > n.hitTime + JUDGE_WINDOWS.good) {
         n.grayed = true;                          // 头部过窗没接住 → 变灰
       }
       continue;
     }
 
-    if (!n.judged && now > n.hitTime + JUDGE_WINDOWS.good) {
+    if (!n.judged && judgeNow > n.hitTime + JUDGE_WINDOWS.good) {
       applyMiss(n);
     }
   }
@@ -1360,7 +1398,11 @@ function checkHandHits(now) {
  * slide 判定：手腕在判定圈附近、且角速度方向与滑动方向一致、且速度够快时，判定为划过。
  * 这是「跟着箭头挥手臂」的核心——不要求捏合。
  */
-function checkSlideSwipes(now) {
+function checkSlideSwipes(judgeNow) {
+  // 音符位置要用谱面时间算（不含判定偏移），否则判定偏移调大时
+  // 手要追的位置和屏幕上画的位置会差一截。
+  const posNow = chartTimeMs();
+
   for (const hand of hands) {
     const track = handSwipe(hand.id);
     if (!track) continue;
@@ -1372,16 +1414,16 @@ function checkSlideSwipes(now) {
     for (const n of notes) {
       if (n.type !== 'slide' || n.judged) continue;
 
-      // 时间窗
-      const diff = abs(now - n.hitTime);
+      // 时间窗（用判定时间）
+      const diff = abs(judgeNow - n.hitTime);
       if (diff > JUDGE_WINDOWS.good) continue;
 
       // 方向必须和 from→to 一致
       const dir = Math.sign((n.toAngle ?? n.angle) - (n.fromAngle ?? n.angle)) || 1;
       if (track.speed * dir <= 0) continue;
 
-      // 手当前角度要贴着星星
-      const starPos = notePosition(n, now);
+      // 手当前角度要贴着星星（位置用谱面时间）
+      const starPos = notePosition(n, posNow);
       const d = dist(hand.points[0].x, hand.points[0].y, starPos.x, starPos.y);
       if (d > triggerRadius() * 1.35) continue;
 
@@ -1411,13 +1453,13 @@ function checkSlideSwipes(now) {
  */
 const TOUCH_HIT_RATIO = 0.55;   // 触摸命中半径 = 判定圈 × 此比例（比外圈宽松）
 
-function checkTouchHits(now) {
+function checkTouchHits(judgeNow) {
   if (!hands.length) return;
 
   for (const n of notes) {
     if (n.type !== 'touch' || n.judged) continue;
 
-    const diff = abs(now - n.hitTime);
+    const diff = abs(judgeNow - n.hitTime);
     if (diff > JUDGE_WINDOWS.good) continue;
 
     const pos = touchPosition(n.angle);
@@ -1439,7 +1481,7 @@ function checkTouchHits(now) {
     else grade = 'good';
 
     n.touching = true;
-    applyJudge(n, grade, now);
+    applyJudge(n, grade, chartTimeMs());
   }
 }
 
@@ -1473,12 +1515,14 @@ function reassignHolds() {
 
 /**
  * 刚捏合：找手附近「当前时刻可视化位置最近」的音符。
- * 用音符的实时位置而不是固定判定点，这样星星滑到哪就算哪，
- * 也避免手在不同角度被误判到相邻音符。
+ *
+ * 参数 now 是【判定时间】（含判定偏移）。
+ * 但找音符位置、画特效用的是【谱面时间】，两者差一个 judgeOffset，
+ * 所以这里用 judgeToChart() 换算，避免特效画在错误位置。
  */
-function graspStart(hand, now) {
+function graspStart(hand, judgeNow) {
   const w = hand.points[0];
-  const target = findJudgeTarget(w, now);
+  const target = findJudgeTarget(w, judgeNow);
 
   if (!target) {
     // 没有可判定的音符：找最近判定点画个空判波纹
@@ -1499,7 +1543,7 @@ function graspStart(hand, now) {
   if (target.note.type === 'hold') {
     startHold(target.note, target.grade, hand.id);
   } else {
-    applyJudge(target.note, target.grade, now);
+    applyJudge(target.note, target.grade, chartTimeMs());
   }
 }
 
@@ -1543,11 +1587,11 @@ function findJudgeTarget(handPos, now) {
 
 /** 键盘输入用：按角度找目标直接判定 */
 function hitJudge(angleIndex) {
-  const now = chartTimeMs();
+  const judgeNow = judgeTimeMs();
   const pos = judgePointPosition(angleIndex);
-  const t = findJudgeTarget(pos, now);
+  const t = findJudgeTarget(pos, judgeNow);
   if (!t) return;
-  applyJudge(t.note, t.grade, now);
+  applyJudge(t.note, t.grade, chartTimeMs());
 }
 
 /**
@@ -2010,32 +2054,35 @@ const CALIB_INTERVAL = 500; // 120 BPM
 function bindSettingsUI() {
   const speedSlider = document.getElementById('speed-slider');
   const speedValue = document.getElementById('speed-value');
-  const offsetSlider = document.getElementById('offset-slider');
-  const offsetValue = document.getElementById('offset-value');
+  const judgeSlider = document.getElementById('judge-offset-slider');
+  const judgeValue = document.getElementById('judge-offset-value');
   const camSlider = document.getElementById('camera-slider');
   const camValue = document.getElementById('camera-value');
 
+  // ---- 流速 ----
   if (speedSlider) {
     speedSlider.value = settings.speed;
-    if (speedValue) speedValue.textContent = settings.speed;
+    if (speedValue) speedValue.textContent = settings.speed.toFixed(1);
     speedSlider.addEventListener('input', () => {
       // 流速只影响「飞入时长」，hitTime 是绝对谱面时间，所以中途改也安全
       settings.speed = Number(speedSlider.value);
-      if (speedValue) speedValue.textContent = settings.speed;
+      if (speedValue) speedValue.textContent = settings.speed.toFixed(1);
       saveSettings();
     });
   }
 
-  if (offsetSlider) {
-    offsetSlider.value = settings.offset;
-    if (offsetValue) offsetValue.textContent = settings.offset;
-    offsetSlider.addEventListener('input', () => {
-      settings.offset = Number(offsetSlider.value);
-      if (offsetValue) offsetValue.textContent = settings.offset;
+  // ---- 判定偏移 ----
+  if (judgeSlider) {
+    judgeSlider.value = settings.judgeOffset;
+    if (judgeValue) judgeValue.textContent = settings.judgeOffset + ' ms';
+    judgeSlider.addEventListener('input', () => {
+      settings.judgeOffset = Number(judgeSlider.value);
+      if (judgeValue) judgeValue.textContent = settings.judgeOffset + ' ms';
       saveSettings();
     });
   }
 
+  // ---- 摄像头透明度 ----
   if (camSlider) {
     camSlider.value = settings.cameraAlpha;
     if (camValue) camValue.textContent = Math.round(settings.cameraAlpha / 255 * 100) + '%';
@@ -2243,17 +2290,18 @@ function finishCalibration() {
   }
 
   const avg = taps.reduce((a, b) => a + b, 0) / taps.length;
-  const offset = Math.round(constrain(avg, -200, 200));
-  settings.offset = offset;
+  // avg > 0 表示玩家平均「打晚了」，需要判定延后 → judgeOffset 取负（负 = 延后）
+  const offset = Math.round(constrain(-avg, -300, 300));
+  settings.judgeOffset = offset;
   saveSettings();
 
-  const slider = document.getElementById('offset-slider');
+  const slider = document.getElementById('judge-offset-slider');
   if (slider) slider.value = offset;
-  const value = document.getElementById('offset-value');
-  if (value) value.textContent = offset;
+  const value = document.getElementById('judge-offset-value');
+  if (value) value.textContent = offset + ' ms';
 
   if (feedback) feedback.textContent = '';
   if (result) {
-    result.textContent = `平均偏差 ${avg.toFixed(0)}ms → 已把延迟设为 ${offset}ms`;
+    result.textContent = `平均偏差 ${avg.toFixed(0)}ms → 判定偏移已设为 ${offset}ms`;
   }
 }

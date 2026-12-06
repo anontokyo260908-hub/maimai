@@ -263,15 +263,49 @@ const SimaiChart = (function () {
   }
 
   /**
-   * 浏览器里读取本地谱面文件。
-   * 用 fetch 而不是 FileReader，这样 http:// 和 file:// 都能走通。
+   * 读取谱面并解析。
+   *
+   * 优先级：
+   *   1. 内嵌数据 window.SIMAI_CHARTS[url]（见 js/chart-data.js）
+   *      —— 这条路不受 file:// 的 fetch 限制，双击打开也能用
+   *   2. 退回到 fetch(url) —— 只有在用本地服务器时才走得通
+   *
+   * 之所以要内嵌：浏览器禁止 fetch() 读 file:// 下的本地文件，
+   * 双击 index.html 时会直接报 "Failed to fetch"，谱面就加载不出来。
+   * 而 <script> 标签没有这个限制。
    */
   async function loadFromFile(url, levelIndex) {
-    const res = await fetch(url);
-    if (!res.ok) throw new Error('谱面读取失败：' + res.status);
+    // 1) 内嵌数据
+    const embedded = (typeof window !== 'undefined' && window.SIMAI_CHARTS)
+      ? window.SIMAI_CHARTS[url]
+      : undefined;
+
+    if (typeof embedded === 'string' && embedded.length > 0) {
+      return parse(embedded, levelIndex);
+    }
+
+    // 2) 回退到网络读取
+    let res;
+    try {
+      res = await fetch(url);
+    } catch (e) {
+      // 典型情况：file:// 下 fetch 被浏览器拦截
+      throw new Error(
+        '无法读取谱面文件（' + url + '）。' +
+        '如果你是双击 index.html 打开的，浏览器会禁止读取本地文件。' +
+        '请确认 js/chart-data.js 已加载，或改用「启动游戏.bat」启动。'
+      );
+    }
+    if (!res.ok) throw new Error('谱面读取失败：HTTP ' + res.status + '（' + url + '）');
     const text = await res.text();
     return parse(text, levelIndex);
   }
 
-  return { parse, loadFromFile, BEATS_PER_MEASURE };
+  /** 有哪些谱面可用（内嵌数据里的键） */
+  function availableCharts() {
+    if (typeof window === 'undefined' || !window.SIMAI_CHARTS) return [];
+    return Object.keys(window.SIMAI_CHARTS);
+  }
+
+  return { parse, loadFromFile, availableCharts, BEATS_PER_MEASURE };
 })();

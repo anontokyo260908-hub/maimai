@@ -444,6 +444,84 @@ input[type="range"]::-moz-range-thumb {
 }
 
 /* --------------------------------------------------------------------------
+   设置分组（音游惯例：按「手感 / 谱面 / 画面」分组）
+   -------------------------------------------------------------------------- */
+.settings-group {
+  padding: 20px 0 8px;
+  border-top: 1px solid var(--divider);
+}
+
+.settings-group:first-child {
+  border-top: none;
+  padding-top: 0;
+}
+
+.group-title {
+  color: var(--cyan);
+  font-size: 15px;
+  letter-spacing: 2px;
+  margin-bottom: 16px;
+  font-weight: 600;
+}
+
+/* 设置项下方的说明文字 */
+.setting-hint {
+  color: var(--subtext);
+  font-size: 12px;
+  line-height: 1.7;
+  margin: -14px 0 20px;
+  opacity: 0.85;
+}
+
+.setting-hint b {
+  color: var(--hold);
+}
+
+/* 按钮样式统一 */
+#btn-auto-align {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  background: transparent;
+  border: 1px solid var(--cyan-soft);
+  color: var(--cyan);
+  padding: 10px 20px;
+  border-radius: 10px;
+}
+
+#btn-auto-align:hover:not(:disabled) {
+  transform: scale(1.02);
+  filter: brightness(1.25);
+  box-shadow: 0 0 14px rgba(0, 212, 255, 0.35);
+}
+
+#btn-auto-align:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* 设置面板整体可滚动（分组变多后需要） */
+#settings .settings-body {
+  max-height: 82vh;
+  overflow-y: auto;
+  padding-right: 8px;
+}
+
+/* 滚动条美化 */
+#settings .settings-body::-webkit-scrollbar {
+  width: 6px;
+}
+
+#settings .settings-body::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+#settings .settings-body::-webkit-scrollbar-thumb {
+  background: rgba(0, 212, 255, 0.25);
+  border-radius: 3px;
+}
+
+/* --------------------------------------------------------------------------
    5. #game 游戏
    -------------------------------------------------------------------------- */
 #game {

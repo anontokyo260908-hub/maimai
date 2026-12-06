@@ -41,9 +41,27 @@ const AudioAlign = (function () {
 
   async function decode(url) {
     const ctx = getAudioContext();
-    const res = await fetch(url);
-    if (!res.ok) throw new Error('音频读取失败：HTTP ' + res.status);
-    const buf = await res.arrayBuffer();
+
+    // 说明：音频分析必须拿到原始 PCM 数据，而浏览器出于安全考虑，
+    // <audio> / MediaElementSource 都不允许读取原始采样（拿到的是静音）。
+    // 唯一可行的是 fetch + decodeAudioData，而 fetch 在 file:// 下被禁止。
+    // 所以「自动对齐」只能在用本地服务器（http://）时使用。
+    let buf = null;
+    try {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      buf = await res.arrayBuffer();
+    } catch (e) {
+      if (typeof location !== 'undefined' && location.protocol === 'file:') {
+        throw new Error(
+          '当前是 file:// 模式，浏览器禁止读取本地音频做分析，自动对齐用不了。' +
+          '解决方法：① 用「启动游戏.bat」启动后再点对齐；' +
+          '② 或者直接手动拖「谱面起始偏移」滑杆，深海少女先试 40000ms 左右。'
+        );
+      }
+      throw new Error('音频读取失败：' + (e && e.message ? e.message : e));
+    }
+
     // decodeAudioData 在不同浏览器上回调/promise 行为不一，这里统一用 promise
     const audio = await new Promise((resolve, reject) => {
       const p = ctx.decodeAudioData(buf, resolve, reject);
@@ -51,6 +69,7 @@ const AudioAlign = (function () {
     });
     return audio;
   }
+
 
   // -------------------------------------------------------------------------
   // 2. 能量包络

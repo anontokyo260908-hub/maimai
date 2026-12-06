@@ -80,66 +80,74 @@
     <h2>设置</h2>
     <div class="settings-body">
 
-      <!-- 流速设置 -->
-      <div class="setting-row">
-        <label for="speed-slider">流速 (Note Speed)</label>
-        <input type="range" id="speed-slider" min="1" max="10" step="0.5" value="5">
-        <span id="speed-value">5</span>
+      <!-- ===== 音游核心设置 ===== -->
+      <div class="settings-group">
+        <h3 class="group-title">手感</h3>
+
+        <!-- 流速 -->
+        <div class="setting-row">
+          <label for="speed-slider">流速 (Note Speed)</label>
+          <input type="range" id="speed-slider" min="1" max="10" step="0.5" value="5">
+          <span id="speed-value">5.0</span>
+        </div>
+        <p class="setting-hint">数值越大，音符飞得越快。习惯后建议固定在 6~8。</p>
+
+        <!-- 判定偏移 -->
+        <div class="setting-row">
+          <label for="judge-offset-slider">判定偏移 (Judgement Offset)</label>
+          <input type="range" id="judge-offset-slider" min="-300" max="300" step="5" value="0">
+          <span id="judge-offset-value">0 ms</span>
+        </div>
+        <p class="setting-hint">
+          只影响「什么时候算命中」，不影响音符位置。<br>
+          <b>总是判晚</b>（我明明按准了却显示 GOOD/MISS）→ 往<b>正</b>调；<br>
+          <b>总是判早</b>（没按到就 PERFECT）→ 往<b>负</b>调。
+        </p>
       </div>
 
-      <!-- 延迟设置 -->
-      <div class="setting-row">
-        <label for="offset-slider">延迟 (Offset)</label>
-        <input type="range" id="offset-slider" min="-200" max="200" step="5" value="0">
-        <span id="offset-value">0</span>
+      <!-- ===== 谱面 ===== -->
+      <div class="settings-group">
+        <h3 class="group-title">谱面</h3>
+
+        <div class="setting-row">
+          <label for="chart-select">选择谱面</label>
+          <select id="chart-select"></select>
+        </div>
+
+        <div class="setting-row">
+          <label for="chart-offset-slider">谱面起始偏移 (Chart Offset)</label>
+          <input type="range" id="chart-offset-slider" min="-5000" max="200000" step="50" value="0">
+          <span id="chart-offset-value">0 ms</span>
+        </div>
+        <p class="setting-hint">
+          谱面第 0 拍对应歌曲的第几毫秒。<br>
+          整首歌都偏 → 调这个；<b>音符和鼓点始终差一点</b> → 调上面的判定偏移。
+        </p>
+
+        <button id="btn-auto-align">自动对齐（需要本地服务器）</button>
+        <div id="align-status"></div>
       </div>
 
-      <!-- 摄像头背景透明度 -->
-      <div class="setting-row">
-        <label for="camera-slider">摄像头背景 (Camera)</label>
-        <input type="range" id="camera-slider" min="0" max="255" step="5" value="255">
-        <span id="camera-value">100%</span>
+      <!-- ===== 画面 ===== -->
+      <div class="settings-group">
+        <h3 class="group-title">画面</h3>
+
+        <div class="setting-row">
+          <label for="camera-slider">摄像头背景 (Camera)</label>
+          <input type="range" id="camera-slider" min="0" max="255" step="5" value="255">
+          <span id="camera-value">100%</span>
+        </div>
+        <p class="setting-hint">拖到 0 可关闭摄像头画面。手势识别仍会工作。</p>
       </div>
 
-      <!-- 手势方案（下一版接入，先做占位） -->
-      <div class="setting-row">
-        <label for="input-mode">输入方式</label>
-        <select id="input-mode">
-          <option value="pinch" selected>捏合（当前）</option>
-          <option value="fist" disabled>握拳（待实现）</option>
-          <option value="keyboard" disabled>键盘 1~8（调试用，按 1~8 即可）</option>
-        </select>
-        <span></span>
-      </div>
-
-      <!-- 延迟校准测试 -->
-      <div class="calibrate">
-        <h3>延迟校准测试</h3>
-        <p class="calibrate-tip">跟随鼓点按空格（或点击下方方框），系统会测出你的判定偏差</p>
+      <!-- ===== 校准 ===== -->
+      <div class="settings-group">
+        <h3 class="group-title">延迟校准</h3>
+        <p class="calibrate-tip">跟随鼓点按空格（或点击下方方框），系统会算出你的判定偏差，自动填入上面的判定偏移。</p>
         <button id="btn-calibrate">开始测试</button>
         <div id="beat-indicator"></div>
         <div id="calibrate-feedback"></div>
         <div id="calibrate-result"></div>
-      </div>
-
-      <!-- 谱面对齐 -->
-      <div class="calibrate">
-        <h3>谱面自动对齐</h3>
-        <p class="calibrate-tip">
-          街机版把歌剪成约 2 分 16 秒，完整版 mp3 是 3 分半，两者对不上。<br>
-          点下面的按钮，自动算出谱面应该从歌曲的第几秒开始。
-        </p>
-        <div class="setting-row" style="margin-bottom:14px">
-          <label for="chart-select">谱面</label>
-          <select id="chart-select"></select>
-        </div>
-        <button id="btn-auto-align">自动对齐</button>
-        <div id="align-status"></div>
-        <div class="setting-row" style="margin-top:14px">
-          <label for="chart-offset-slider">谱面起始偏移 (ms)</label>
-          <input type="range" id="chart-offset-slider" min="0" max="90000" step="50" value="0">
-          <span id="chart-offset-value">0</span>
-        </div>
       </div>
 
     </div>
@@ -199,6 +207,7 @@
     <button id="btn-restart">重新开始</button>
     </section>
 
+  <script src="js/chart-data.js"></script>
   <script src="js/chart.js"></script>
   <script src="js/align.js"></script>
   <script src="js/main.js"></script>
