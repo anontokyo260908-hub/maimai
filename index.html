@@ -4,13 +4,25 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>maimai手势音乐游戏</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='14' fill='none' stroke='%2300d4ff' stroke-width='3'/></svg>">
   <link rel="stylesheet" href="style.css">
   <script src="https://registry.npmmirror.com/p5/1.11.10/files/lib/p5.min.js"></script>
   <script>window.p5 || document.write('<script src="https://cdn.jsdelivr.net/npm/p5@1.11.10/lib/p5.min.js"><\/script>')</script>
-  <script src="https://registry.npmmirror.com/p5/1.11.10/files/lib/addons/p5.sound.min.js"></script>
-  <script>(window.p5 && window.p5.SoundFile) || document.write('<script src="https://cdn.jsdelivr.net/npm/p5@1.11.10/lib/addons/p5.sound.min.js"><\/script>')</script>
+  <!--
+    注意：这里【故意不引入 p5.sound】。
+    p5.sound 启动时会从 blob:null/... 加载 AudioWorklet，
+    file:// 下该请求被浏览器拒绝，Promise 永不 resolve，
+    导致 p5._preloadCount 卡在 1，p5 永远不会调用 setup() —— 页面全黑 + Loading... 不消失。
+    音乐改用原生 Audio，音效用 WebAudio 合成，两处都不再依赖 p5.sound。
+  -->
 </head>
 <body>
+
+  <!-- 运行环境提示条（file:// 打开时显示） -->
+  <div id="runtime-hint" hidden></div>
+
+  <!-- 轻量提示（音乐加载中等） -->
+  <div id="toast" hidden></div>
 
   <!-- 开始菜单 -->
   <section id="menu">
@@ -18,9 +30,9 @@
     <p class="sub">Maimai Gesture Rhythm Game</p>
     <ul class="menu-rules">
       <li>在判定区域内挥动手臂演奏曲子吧</li>
-      <li>红色点击音符——手指张开聚拢</li>
-      <li>黄色长按音符——手指持续点击判定点</li>
-      <li>星星——手臂跟随滑动</li>
+      <li>红色点击音符——手指捏合（拇指与食指合拢）击中判定点</li>
+      <li>黄色长按音符——捏合并保持到长条走完</li>
+      <li>星星——顺着箭头方向挥动手臂划过星星</li>
       <li>游戏有四种判定：perfect、great、good、miss，除 miss 外连击可累积 combo</li>
     </ul>
     <div class="menu-buttons">
@@ -34,7 +46,32 @@
   <section id="tutorial" hidden>
     <button id="btn-tutorial-back">返回</button>
     <h2>教程</h2>
-    <div class="tutorial-body"></div>
+    <div class="tutorial-body">
+      <h3>目标</h3>
+      <p>音乐响起后，判定圈外会不断有音符向判定点飞来。在音符抵达判定点的瞬间做出正确的动作，就能得分。</p>
+
+      <h3>三种音符</h3>
+      <ul>
+        <li><span class="tag tag-tap">红色圆圈</span>：从圆心飞向某个判定点。抵达时<b>捏合</b>（拇指与食指合拢）即判定。</li>
+        <li><span class="tag tag-hold">黄色长条</span>：带尾巴的长音符。<b>捏合后保持不松手</b>，直到整条黄色走完才算完成。</li>
+        <li><span class="tag tag-star">黄色星星</span>：沿判定圈滑动。<b>顺着箭头方向挥动手臂</b>划过星星即判定。</li>
+      </ul>
+
+      <h3>判定与计分</h3>
+      <ul>
+        <li>PERFECT ±100ms（1000 分）／ GREAT ±200ms（500 分）／ GOOD ±320ms（100 分）</li>
+        <li>超出判定窗口未命中记为 MISS，并中断连击</li>
+      </ul>
+
+      <h3>操作提示</h3>
+      <ul>
+        <li>手在画面中的位置会以青色圆点显示，跟随它就对了</li>
+        <li>快速挥动会让手部识别轻微抖动，动作干脆利落比慢慢靠近更稳</li>
+        <li>如果总是判早或判晚，去「设置 → 延迟校准」测一次</li>
+        <li>游戏中按 <b>D</b> 可切换调试显示（触发范围、捏合比）</li>
+        <li>没有摄像头时可按键盘 <b>1~8</b> 模拟八个判定点</li>
+      </ul>
+    </div>
   </section>
 
   <!-- 设置 -->
@@ -57,10 +94,28 @@
         <span id="offset-value">0</span>
       </div>
 
+      <!-- 摄像头背景透明度 -->
+      <div class="setting-row">
+        <label for="camera-slider">摄像头背景 (Camera)</label>
+        <input type="range" id="camera-slider" min="0" max="255" step="5" value="255">
+        <span id="camera-value">100%</span>
+      </div>
+
+      <!-- 手势方案（下一版接入，先做占位） -->
+      <div class="setting-row">
+        <label for="input-mode">输入方式</label>
+        <select id="input-mode">
+          <option value="pinch" selected>捏合（当前）</option>
+          <option value="fist" disabled>握拳（待实现）</option>
+          <option value="keyboard" disabled>键盘 1~8（调试用，按 1~8 即可）</option>
+        </select>
+        <span></span>
+      </div>
+
       <!-- 延迟校准测试 -->
       <div class="calibrate">
         <h3>延迟校准测试</h3>
-        <p class="calibrate-tip">跟随鼓点打节拍，系统会测出你的判定偏差</p>
+        <p class="calibrate-tip">跟随鼓点按空格（或点击下方方框），系统会测出你的判定偏差</p>
         <button id="btn-calibrate">开始测试</button>
         <div id="beat-indicator"></div>
         <div id="calibrate-feedback"></div>

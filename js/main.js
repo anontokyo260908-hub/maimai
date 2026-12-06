@@ -15,42 +15,44 @@ function hide(id) {
   if (el) el.hidden = true;
 }
 
-// 说明：startGame() 由 game.js 提供（p5.js 渲染相关），main.js 不再定义。
+/** 安全绑定：元素缺失时跳过，避免整份脚本因一个元素中断 */
+function bind(id, event, handler) {
+  const el = document.getElementById(id);
+  if (el) el.addEventListener(event, handler);
+}
+
+// 说明：startGame() / requestStart() 由 game.js 提供（p5.js 渲染相关）。
 
 // ---------------------------------------------------------------------------
 // 按钮绑定（脚本置于 body 底部，DOM 已就绪）
 // ---------------------------------------------------------------------------
 
 // 教程：弹窗盖在菜单上，不隐藏 #menu
-document.getElementById('btn-tutorial').addEventListener('click', () => {
-  show('tutorial');
-});
-
-document.getElementById('btn-tutorial-back').addEventListener('click', () => {
-  hide('tutorial');
-});
+bind('btn-tutorial', 'click', () => show('tutorial'));
+bind('btn-tutorial-back', 'click', () => hide('tutorial'));
 
 // 设置
-document.getElementById('btn-settings').addEventListener('click', () => {
-  show('settings');
+bind('btn-settings', 'click', () => show('settings'));
+bind('btn-settings-back', 'click', () => hide('settings'));
+
+// 开始游戏：交给 requestStart()，它会在音乐没加载完时先等一下
+bind('btn-start', 'click', () => {
+  if (typeof requestStart === 'function') {
+    requestStart(false);
+  } else {
+    hide('menu');
+    show('game');
+    startGame();
+  }
 });
 
-document.getElementById('btn-settings-back').addEventListener('click', () => {
-  hide('settings');
+// 结算页「重新开始」
+bind('btn-restart', 'click', () => {
+  if (typeof requestStart === 'function') {
+    requestStart(true);
+  } else {
+    hide('result');
+    show('game');
+    startGame();
+  }
 });
-
-// 开始游戏
-document.getElementById('btn-start').addEventListener('click', () => {
-  hide('menu');
-  show('game');
-  startGame();
-});
-
-// 重新开始：回到主菜单
-document.getElementById('btn-restart').addEventListener('click', () => {
-  hide('result');
-  show('game');
-  startGame(); // 重新开始：直接回到游戏（startGame 会重置全部状态）
-});
-
-

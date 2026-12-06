@@ -55,6 +55,47 @@ input {
 }
 
 /* --------------------------------------------------------------------------
+   运行环境提示条（file:// 打开 / 资源加载失败时）
+   -------------------------------------------------------------------------- */
+#runtime-hint {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 999;
+  padding: 14px 20px;
+  background: rgba(120, 20, 30, 0.95);
+  border-bottom: 2px solid var(--accent);
+  color: #fff;
+  font-size: 14px;
+  line-height: 1.7;
+  text-align: center;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.6);
+}
+
+#runtime-hint b {
+  color: var(--hold);
+}
+
+/* 轻量提示（音乐加载中等） */
+#toast {
+  position: fixed;
+  left: 50%;
+  bottom: 48px;
+  transform: translateX(-50%);
+  z-index: 900;
+  padding: 12px 24px;
+  border-radius: 12px;
+  background: rgba(23, 23, 42, 0.95);
+  border: 1px solid var(--cyan-soft);
+  color: var(--cyan);
+  font-size: 15px;
+  letter-spacing: 1px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
+  pointer-events: none;
+}
+
+/* --------------------------------------------------------------------------
    2. 覆盖层通用（#tutorial / #settings / #result）
    -------------------------------------------------------------------------- */
 #tutorial,
@@ -597,6 +638,111 @@ input[type="range"]::-moz-range-thumb {
   color: var(--subtext);
   font-size: 14px;
   line-height: 1.9;
+}
+
+.tutorial-body h3 {
+  color: var(--cyan);
+  font-size: 15px;
+  letter-spacing: 1px;
+  margin: 18px 0 6px;
+}
+
+.tutorial-body h3:first-child {
+  margin-top: 0;
+}
+
+.tutorial-body ul {
+  list-style: none;
+  padding-left: 0;
+}
+
+.tutorial-body li {
+  position: relative;
+  padding-left: 16px;
+  margin-bottom: 6px;
+}
+
+.tutorial-body li::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 0.8em;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--cyan);
+  opacity: 0.6;
+}
+
+.tutorial-body b {
+  color: var(--text);
+}
+
+.tutorial-body .tag {
+  display: inline-block;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #0b0b14;
+  margin-right: 2px;
+}
+
+.tutorial-body .tag-tap {
+  background: var(--accent);
+  color: var(--text);
+}
+
+.tutorial-body .tag-hold,
+.tutorial-body .tag-star {
+  background: var(--hold);
+}
+
+/* --------------------------------------------------------------------------
+   延迟校准：节拍指示点
+   -------------------------------------------------------------------------- */
+#beat-indicator {
+  gap: 10px;
+}
+
+.beat-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.18);
+  transition: background 0.1s ease, box-shadow 0.1s ease;
+}
+
+.beat-dot.on {
+  background: var(--hold);
+  box-shadow: 0 0 14px rgba(255, 213, 74, 0.8);
+  transform: scale(1.35);
+}
+
+/* --------------------------------------------------------------------------
+   设置：下拉框
+   -------------------------------------------------------------------------- */
+.setting-row select {
+  grid-area: slider;
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--divider);
+  color: var(--text);
+  font-size: 14px;
+  font-family: inherit;
+  outline: none;
+  cursor: pointer;
+}
+
+.setting-row select:focus {
+  border-color: var(--cyan-soft);
+}
+
+.setting-row select option {
+  background: var(--card);
+  color: var(--text);
 }
 
 /* --------------------------------------------------------------------------
