@@ -249,6 +249,8 @@ function modelUrls() {
 
 let video, recognizer = null, hands = [], lastVideoTime = -1;
 let lastPoseLog = 0;
+let recognizerLoading = false;   // 防重入：模型加载中就不要重复请求
+let recognizerFailed = false;    // 加载失败过，避免反复重试拖慢页面
 
 // ---------------------------------------------------------------------------
 // 运行环境提示条
@@ -278,34 +280,45 @@ function checkRuntimeEnv() {
 }
 
 async function loadGestureRecognizer() {
+  if (recognizer) return;
+  if (recognizerLoading) return;      // 防重入
+  if (recognizerFailed) return;       // 失败过就不再重试，避免反复卡顿
+
+  recognizerLoading = true;
   console.log('[手势] 开始加载手势模型…');
-  for (const base of MP_URLS) {
-    let vision, fileset;
-    try {
-      vision = await import(`${base}/vision_bundle.mjs`);
-      fileset = await vision.FilesetResolver.forVisionTasks(`${base}/wasm`);
-      console.log('[手势] vision bundle 加载成功：', base);
-    } catch (e) {
-      console.warn('[手势] CDN 加载失败：', base, e);
-      continue;
-    }
-    for (const model of modelUrls()) {
-      for (const delegate of ["GPU", "CPU"]) {
-        try {
-          recognizer = await vision.GestureRecognizer.createFromOptions(fileset, {
-            baseOptions: { modelAssetPath: model, delegate },
-            runningMode: "VIDEO",
-            numHands: 2,
-          });
-          console.log('[手势] 模型加载成功：', model, 'delegate=', delegate);
-          return;
-        } catch (e) {
-          console.warn('[手势] 模型创建失败：', model, delegate, e);
+
+  try {
+    for (const base of MP_URLS) {
+      let vision, fileset;
+      try {
+        vision = await import(`${base}/vision_bundle.mjs`);
+        fileset = await vision.FilesetResolver.forVisionTasks(`${base}/wasm`);
+        console.log('[手势] vision bundle 加载成功：', base);
+      } catch (e) {
+        console.warn('[手势] CDN 加载失败：', base, e);
+        continue;
+      }
+      for (const model of modelUrls()) {
+        for (const delegate of ["GPU", "CPU"]) {
+          try {
+            recognizer = await vision.GestureRecognizer.createFromOptions(fileset, {
+              baseOptions: { modelAssetPath: model, delegate },
+              runningMode: "VIDEO",
+              numHands: 2,
+            });
+            console.log('[手势] 模型加载成功：', model, 'delegate=', delegate);
+            return;
+          } catch (e) {
+            console.warn('[手势] 模型创建失败：', model, delegate, e);
+          }
         }
       }
     }
+    recognizerFailed = true;
+    console.error('[手势] 手势模型加载全部失败！');
+  } finally {
+    recognizerLoading = false;
   }
-  console.error('[手势] 手势模型加载全部失败！');
 }
 
 /**
@@ -466,6 +479,78 @@ function safeStep(name, fn) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// 摄像头预热
+// ---------------------------------------------------------------------------
+// 为什么要在页面加载时就申请，而不是等点「开始游戏」：
+//   浏览器弹权限框时，整个 JS 主线程会被挂起几百毫秒到几秒。
+//   如果这发生在音乐刚开始播放的那一刻，游戏时间会直接跳掉，
+//   开局几拍的音符全部错位。
+//   所以提前在页面加载后申请，把这次停顿挪到「还没开始玩」的时候。
+
+let cameraPending = false;   // 是否正在申请摄像头
+let cameraReady = false;     // 摄像头是否已可用
+let cameraError = null;      // 申请失败原因
+
+function warmupCamera() {
+  if (cameraPending || cameraReady || video) return;
+  cameraPending = true;
+  cameraWarmupStart = millis();
+
+  // 先查一下浏览器是否支持
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    cameraPending = false;
+    cameraError = '浏览器不支持摄像头（或不是安全上下文）';
+    console.warn('[摄像头]', cameraError);
+    return;
+  }
+
+  // createCapture 内部走 getUserMedia。这里直接调用它，
+  // 让它尽早触发权限框。
+  const WARMUP_TIMEOUT_MS = 10000;   // 超过这个时间还没就绪就放弃等待
+  const t0 = millis();
+
+  try {
+    video = createCapture(VIDEO, () => {
+      cameraPending = false;
+      cameraReady = true;
+      console.log('[摄像头] 已就绪');
+    });
+    video.size(640, 480);
+    video.hide();
+
+    // createCapture 的回调在部分浏览器上不触发，用轮询兜底
+    const poll = setInterval(() => {
+      if (video && video.elt && video.elt.readyState >= 2) {
+        cameraReady = true;
+        cameraPending = false;
+        clearInterval(poll);
+        console.log('[摄像头] 已就绪（轮询确认）');
+      } else if (millis() - t0 > WARMUP_TIMEOUT_MS) {
+        cameraPending = false;
+        clearInterval(poll);
+        if (!cameraReady) {
+          cameraError = '摄像头未就绪（可能被拒绝、无设备，或浏览器未授权）';
+          console.warn('[摄像头]', cameraError);
+          // 明确告诉用户：没摄像头也能用键盘玩
+          if (typeof showToast === 'function') {
+            showToast('摄像头未就绪，手势识别不可用。可按键盘 1~8 游玩。', 5000);
+          }
+        }
+      }
+    }, 300);
+  } catch (e) {
+    cameraPending = false;
+    cameraError = e && e.message ? e.message : String(e);
+    console.error('[摄像头] 申请失败：', e);
+  }
+}
+
+/** 摄像头当前是否可用（用于开局判断） */
+function cameraUsable() {
+  return cameraReady && video && video.elt && video.elt.readyState >= 2;
+}
+
 function setup() {
   console.log('[启动] setup 开始');
   safeStep('创建画布', () => createCanvas(windowWidth, windowHeight).parent('game'));
@@ -474,6 +559,8 @@ function setup() {
   safeStep('环境检查', checkRuntimeEnv);
   safeStep('加载音乐', loadSong);
   safeStep('加载谱面', () => { bootstrapChart(); });
+  // 尽早申请摄像头权限：权限框会挂起主线程，必须挪到开局之前
+  safeStep('预热摄像头', warmupCamera);
 
   // 音效延迟到用户第一次点击时再创建（见 ensureSounds），
   // 避免 file:// 或自动播放策略下在 setup 里创建 AudioContext 抛异常。
@@ -594,17 +681,49 @@ function hideToast() {
 
 /**
  * 开始游戏入口。
- * 去掉 preload 之后音乐是异步加载的，所以这里要等它加载完，
- * 否则会出现「进了游戏但没声音、时钟退回系统时间」的怪状态。
+ *
+ * 会等两件事就绪才真正开局，避免开局瞬间卡顿导致时间轴错位：
+ *   1. 音乐加载完成（否则没声音、时钟退回系统时间）
+ *   2. 摄像头权限已处理完（权限框会挂起主线程，卡在开局那一秒就全乱了）
+ *
+ * 等待期间显示提示，不让玩家以为点了没反应。
  */
 let pendingStart = false;
 let pendingFromResult = false;
+
+/**
+ * 是否需要等摄像头。
+ *
+ * 只在「权限框可能还开着」时才等：
+ *   · cameraPending 为 true 且还没超过等待上限
+ *   · 一旦就绪、失败、或超时，都立即放行，绝不让开局无限卡住
+ */
+const CAMERA_WAIT_LIMIT_MS = 12000;  // 最多等这么久
+let cameraWarmupStart = 0;
+
+function needWaitCamera() {
+  if (!cameraPending) return false;
+  if (cameraReady || cameraError) return false;
+  // 超过上限就不再等：宁可没摄像头，也不能卡住游戏
+  if (cameraWarmupStart && millis() - cameraWarmupStart > CAMERA_WAIT_LIMIT_MS) {
+    cameraError = cameraError || '摄像头准备超时';
+    return false;
+  }
+  return true;
+}
 
 function requestStart(fromResult) {
   if (songLoading) {
     pendingStart = true;
     pendingFromResult = !!fromResult;
     showToast('音乐加载中，请稍候…');
+    return;
+  }
+  // 摄像头权限框还没处理完：等它，别让游戏在弹框期间跑起来
+  if (needWaitCamera()) {
+    pendingStart = true;
+    pendingFromResult = !!fromResult;
+    showToast('正在准备摄像头…请在浏览器提示中允许使用摄像头');
     return;
   }
   hideToast();
@@ -621,6 +740,21 @@ function draw() {
   judgeRadius = min(width, height) * 0.38;
   centerX = width * 0.5;
   centerY = height * 0.55;
+
+  // 有待开始请求时，每帧检查前置条件是否都满足了
+  if (pendingStart && !gameStarted) {
+    if (!songLoading && !needWaitCamera()) {
+      const fromResult = pendingFromResult;
+      pendingStart = false;
+      hideToast();
+      if (fromResult) hide('result');
+      hide('menu');
+      show('game');
+      startGame();
+    } else if (needWaitCamera()) {
+      showToast('正在准备摄像头…请在浏览器提示中允许使用摄像头');
+    }
+  }
 
   if (!gameStarted) {
     updateCalibration(); // 设置面板里的延迟校准测试
@@ -819,6 +953,24 @@ function buildChartFromSimai(parsed) {
   }
 
   out.sort((a, b) => a.hitTime - b.hitTime);
+
+  // ---- 标记双压 ----
+  // simai 里 "1/2" 表示同时按两个键。解析后它们是 hitTime 完全相同的两个音符，
+  // 但绘制时需要区别对待（画成黄色 + 中间加连线），所以这里回填 isDouble。
+  const DOUBLE_EPS = 8; // 毫秒；同一时值格内的音符时间差不会超过这个
+  let i = 0;
+  while (i < out.length) {
+    let j = i + 1;
+    while (j < out.length && out[j].hitTime - out[i].hitTime <= DOUBLE_EPS) j++;
+    if (j - i >= 2) {
+      for (let k = i; k < j; k++) {
+        out[k].isDouble = true;
+        out[k].doubleGroup = i; // 同组标记，画连线用
+      }
+    }
+    i = j;
+  }
+
   return out;
 }
 
@@ -947,20 +1099,76 @@ function updateNotes(now) {
  * 绘制音符。
  */
 function drawNotes(now) {
+  // 双压要先画「配对连线」，避免被后画的音符盖住
+  drawDoubleLinks(now);
+
   for (const n of notes) {
     if (n.type === 'slide') { drawSlideNote(n, now); continue; }
     if (n.type === 'hold') { drawHoldNote(n, now); continue; }
     if (n.type === 'touch') { drawTouchNote(n, now); continue; }
 
-    // tap：从圆心沿指定方向向外移动；break 用金色描边强调
+    // tap：从圆心沿指定方向向外移动
+    //   普通 = 红；双压 = 黄（提醒要同时按两下）；break = 金色加粗
     const pos = notePosition(n, now);
+
+    let col = TAP_COLOR;
+    if (n.isDouble) col = HOLD_COLOR;
+    else if (n.isBreak) col = HOLD_COLOR;
+
     push();
     noFill();
-    stroke(n.isBreak ? HOLD_COLOR : TAP_COLOR);
-    strokeWeight(6);
-    circle(pos.x, pos.y, 34);
+    stroke(col);
+    strokeWeight(n.isDouble ? 7 : 6);
+    circle(pos.x, pos.y, n.isDouble ? 38 : 34);
+
+    // 双压：外圈再套一层，视觉上更醒目
+    if (n.isDouble) {
+      const c2 = color(HOLD_COLOR);
+      c2.setAlpha(120);
+      stroke(c2);
+      strokeWeight(2);
+      circle(pos.x, pos.y, 50);
+    }
     pop();
   }
+}
+
+/**
+ * 双压配对连线：把同一时刻的两个音符用一条半透明黄线连起来。
+ *
+ * 这是最直接的「这是双压、要一起按」的视觉提示。
+ * 只在两个音符都还在场上时画。
+ */
+function drawDoubleLinks(now) {
+  const groups = {};
+  for (const n of notes) {
+    if (!n.isDouble || n.judged) continue;
+    const g = n.doubleGroup;
+    if (g === undefined) continue;
+    (groups[g] = groups[g] || []).push(n);
+  }
+
+  push();
+  strokeWeight(3);
+  noFill();
+  for (const g in groups) {
+    const arr = groups[g];
+    if (arr.length < 2) continue;
+
+    const c = color(HOLD_COLOR);
+    c.setAlpha(110);
+    stroke(c);
+
+    // 把组内音符两两相连（通常就是 2 个）
+    for (let i = 0; i < arr.length; i++) {
+      for (let j = i + 1; j < arr.length; j++) {
+        const a = notePosition(arr[i], now);
+        const b = notePosition(arr[j], now);
+        line(a.x, a.y, b.x, b.y);
+      }
+    }
+  }
+  pop();
 }
 
 /**
@@ -1886,13 +2094,12 @@ function startGame() {
   spawnCursor = 0;
   notes = [];
 
-  // 摄像头 + 手势模型（只创建一次，避免重复开流）
-  if (!video) {
-    video = createCapture(VIDEO);
-    video.size(640, 480);
-    video.hide();
-  }
-  if (!recognizer) loadGestureRecognizer();
+  // 摄像头与手势模型：【不在开局时初始化】。
+  // 浏览器弹权限框是会阻塞主线程的，正好卡在音乐开始那一刻，
+  // 会导致开局几拍全部错位。改到页面加载时就预热（见 warmupCamera）。
+  // 这里只做兜底：万一预热还没完成，也不阻塞开局。
+  if (!video && !cameraPending) warmupCamera();
+  if (!recognizer && !recognizerLoading) loadGestureRecognizer();
 
   // 手势状态重置
   fistState = {};
