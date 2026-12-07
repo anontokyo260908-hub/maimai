@@ -874,13 +874,50 @@ input[type="range"]::-moz-range-thumb {
   left: 20px;
   z-index: 8;
   width: 300px;
-  padding: 16px 20px 18px;
+  padding: 16px 20px 14px;
   border-radius: 14px;
   background: rgba(23, 23, 42, 0.88);
   border: 1px solid var(--cyan-soft);
   backdrop-filter: blur(8px);
+  /* 注意：整体设为 none 防止挡住手势，但按钮要单独恢复 auto */
   pointer-events: none;
   box-shadow: 0 8px 30px rgba(0, 0, 0, 0.5);
+}
+
+/* HUD 里的操作按钮必须可点 */
+.tut-hud-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  pointer-events: auto;
+}
+
+.tut-hud-actions button {
+  flex: 1;
+  padding: 7px 8px;
+  font-size: 12px;
+  border-radius: 8px;
+  background: transparent;
+  border: 1px solid var(--cyan-soft);
+  color: var(--cyan);
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.tut-hud-actions button:hover {
+  background: rgba(0, 212, 255, 0.12);
+  filter: brightness(1.2);
+}
+
+#tut-hud-exit {
+  border-color: rgba(255, 59, 107, 0.5);
+  color: var(--accent);
+}
+
+#tut-hud-exit:hover {
+  background: rgba(255, 59, 107, 0.12);
 }
 
 #tut-dots {
@@ -1016,6 +1053,26 @@ input[type="range"]::-moz-range-thumb {
 #tut-result button:hover {
   transform: scale(1.03);
   filter: brightness(1.12);
+}
+
+/* 结果卡片里的双按钮行（重试 + 跳过） */
+#tut-result .tut-btn-row {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+#tut-result .tut-btn-ghost {
+  background: transparent;
+  border: 1px solid var(--cyan-soft);
+  color: var(--cyan);
+  font-weight: 600;
+  box-shadow: none;
+}
+
+#tut-result .tut-btn-ghost:hover {
+  background: rgba(0, 212, 255, 0.1);
+  box-shadow: 0 0 14px rgba(0, 212, 255, 0.25);
 }
 .tutorial-body {
   color: var(--subtext);

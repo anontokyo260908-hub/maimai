@@ -181,6 +181,7 @@ const Tutorial = (function () {
     active = true;
     finished = false;
     lessonIndex = 0;
+    bindHudButtons();
     startLesson(0);
   }
 
@@ -354,6 +355,35 @@ const Tutorial = (function () {
     }
   }
 
+  /**
+   * 给 HUD 上的「跳过 / 退出」按钮绑定事件。
+   * 只绑一次（在 start() 里调用），避免每次切课重复绑定。
+   */
+  let hudButtonsBound = false;
+  function bindHudButtons() {
+    if (hudButtonsBound) return;
+    hudButtonsBound = true;
+
+    const skipBtn = el('tut-hud-skip');
+    if (skipBtn) {
+      skipBtn.addEventListener('click', () => {
+        if (!active) return;
+        paused = false;
+        next();
+      });
+    }
+
+    const exitBtn = el('tut-hud-exit');
+    if (exitBtn) {
+      exitBtn.addEventListener('click', () => {
+        if (!active) return;
+        exit();
+        hide('game');
+        show('menu');
+      });
+    }
+  }
+
   function setCountdown(text) {
     const c = el('tut-countdown');
     if (!c) return;
@@ -378,15 +408,19 @@ const Tutorial = (function () {
     if (!card) return;
 
     const isLast = lessonIndex + 1 >= LESSONS.length;
+    const nextLabel = isLast ? '完成教程' : '下一课 →';
 
     card.innerHTML = pass
       ? `<h3 class="tut-ok">✓ 通过</h3>
          <p>${lesson.title} 完成！</p>
-         <button id="tut-next">${isLast ? '完成教程' : '下一课 →'}</button>`
+         <button id="tut-next" class="tut-btn-primary">${nextLabel}</button>`
       : `<h3 class="tut-fail">再试一次</h3>
          <p>你完成了 ${hitsThisLesson} / ${lesson.passNeed}。<br>
             别急，动作慢一点、干脆一点会更容易判到。</p>
-         <button id="tut-retry">重试本课</button>`;
+         <div class="tut-btn-row">
+           <button id="tut-retry" class="tut-btn-primary">重试本课</button>
+           <button id="tut-skip" class="tut-btn-ghost">跳过本课 →</button>
+         </div>`;
 
     card.hidden = false;
 
@@ -394,20 +428,24 @@ const Tutorial = (function () {
     paused = true;
     setCountdown('');
 
-    const nextBtn = el('tut-next');
-    if (nextBtn) {
-      nextBtn.addEventListener('click', () => {
-        paused = false;
-        next();
-      }, { once: true });
-    }
-    const retryBtn = el('tut-retry');
-    if (retryBtn) {
-      retryBtn.addEventListener('click', () => {
-        paused = false;
-        retry();
-      }, { once: true });
-    }
+    bindCardButton('tut-next', () => {
+      paused = false;
+      next();
+    });
+    bindCardButton('tut-retry', () => {
+      paused = false;
+      retry();
+    });
+    bindCardButton('tut-skip', () => {
+      paused = false;
+      next();          // 跳过 = 直接进下一课
+    });
+  }
+
+  /** 结果卡片上的按钮绑定（每次重建卡片都要重新绑） */
+  function bindCardButton(id, fn) {
+    const btn = el(id);
+    if (btn) btn.addEventListener('click', fn, { once: true });
   }
 
   /** 全部完成后的结算卡片 */
