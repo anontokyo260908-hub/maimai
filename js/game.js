@@ -19,11 +19,17 @@ const ROTATION_OFFSET = -Math.PI / 8; // 判定圈整体旋转（-22.5°）
 // ---------------------------------------------------------------------------
 // 判定常量
 // ---------------------------------------------------------------------------
-// 判定时间窗（毫秒）。放宽一些，因为：
-//   · 手势识别本身有 100~200ms 的延迟和抖动
-//   · 老师作业演示时，判定太严会导致全是 MISS，看起来像坏了
-// 想更严格（更接近原版）就把 good 调回 250 左右。
-const JUDGE_WINDOWS = { perfect: 150, great: 280, good: 400 };
+// 判定时间窗（毫秒）。
+//
+// 数值取舍：
+//   good 决定「音符到达判定圈后要停留多久才判 MISS」。
+//   原来 good=400，音符会在判定线上停 400ms 不动，视觉上像卡住。
+//   收到 260 后停留时间减半，同时仍然给手势识别留了足够容错。
+//
+//   perfect/great 也相应收紧，让手感更接近音游：
+//     原版 maimai 的 PERFECT 大约 ±60ms，这里放宽到 ±110ms
+//     因为手势识别本身有延迟，太严会全是 MISS。
+const JUDGE_WINDOWS = { perfect: 110, great: 190, good: 260 };
 const JUDGE_COLORS = {
   perfect: '#ff3b6b', // 红
   great: '#ffd54a',   // 黄
@@ -1066,13 +1072,24 @@ function touchPosition(zoneAngle) {
  *   tap/hold ：沿半径从圆心向外飞向判定点
  *   slide    ：沿判定圈弧线从 fromAngle 滑向 toAngle
  *   touch    ：内屏，位置固定，只在到点时闪现
+ *
+ * 关于「越过判定圈之后」：
+ *   以前把进度 constrain 到 1，音符到达判定圈后就停在原地，
+ *   一直等到 hitTime + GOOD 窗口（默认 400ms）才被判 MISS。
+ *   视觉上就是「音符卡在判定线上不动」，很别扭。
+ *   现在改成：到达判定圈后继续向外飞出并淡出，
+ *   让玩家清楚看到「这个音符已经错过了」。
  */
+const OVERSHOOT_MAX = 1.6;   // 最多飞到 1.6 倍判定半径
+
 function notePosition(n, now) {
-  const p = constrain(noteProgress(n, now), 0, 1);
+  const rawP = noteProgress(n, now);
 
   if (n.type === 'slide') {
     const from = n.fromAngle ?? n.angle;
     const to = n.toAngle ?? n.angle;
+    // 滑动音符沿弧线走到终点就停，不往外飞
+    const p = constrain(rawP, 0, 1);
     const idx = from + (to - from) * p;
     return polarPosition(idx, judgeRadius);
   }
@@ -1081,7 +1098,22 @@ function notePosition(n, now) {
     return touchPosition(n.angle);
   }
 
+  // tap / hold：允许越过判定圈继续外飞，但限幅避免飞太远
+  const p = constrain(rawP, 0, OVERSHOOT_MAX);
   return polarPosition(n.angle, p * judgeRadius);
+}
+
+/**
+ * 音符当前的不透明度倍率（1 = 不透明，0 = 全透明）。
+ * 越过判定圈后逐渐淡出，配合「继续外飞」形成「已错过」的视觉反馈。
+ */
+function noteFadeAlpha(n, now) {
+  if (n.type === 'slide' || n.type === 'touch') return 1;
+  const p = noteProgress(n, now);
+  if (p <= 1) return 1;
+  // 从判定圈（p=1）到最远（p=OVERSHOOT_MAX）之间线性淡出到 0.15
+  const t = constrain((p - 1) / (OVERSHOOT_MAX - 1), 0, 1);
+  return 1 - t * 0.85;
 }
 
 function polarPosition(angleIndex, radius) {
@@ -1143,7 +1175,9 @@ function drawNotes(now) {
 
     // tap：从圆心沿指定方向向外移动
     //   普通 = 红；双压 = 黄（提醒要同时按两下）；break = 金色加粗
+    //   越过判定圈后继续外飞并淡出，表示「已经错过」
     const pos = notePosition(n, now);
+    const fade = noteFadeAlpha(n, now);
 
     let col = TAP_COLOR;
     if (n.isDouble) col = HOLD_COLOR;
@@ -1151,14 +1185,16 @@ function drawNotes(now) {
 
     push();
     noFill();
-    stroke(col);
+    const strokeCol = color(col);
+    strokeCol.setAlpha(255 * fade);
+    stroke(strokeCol);
     strokeWeight(n.isDouble ? 7 : 6);
     circle(pos.x, pos.y, n.isDouble ? 38 : 34);
 
     // 双压：外圈再套一层，视觉上更醒目
     if (n.isDouble) {
       const c2 = color(HOLD_COLOR);
-      c2.setAlpha(120);
+      c2.setAlpha(120 * fade);
       stroke(c2);
       strokeWeight(2);
       circle(pos.x, pos.y, 50);
