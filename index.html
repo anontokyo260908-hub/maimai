@@ -203,18 +203,20 @@
 
     <!-- ===== 教程 HUD ===== -->
     <!-- 只在教程模式下显示 -->
+    <!-- ===== 教程 HUD ===== -->
+    <!-- 只在教程模式下显示。文字直接浮在画面上（无底框），按钮独立放右上角 -->
     <div id="tutorial-hud" hidden>
       <div id="tut-dots"></div>
       <h3 id="tut-title">第一课</h3>
-      <div class="tut-tip-wrap">
-        <span id="tut-tip-count"></span>
-        <p id="tut-desc"></p>
-      </div>
+      <span id="tut-tip-count"></span>
+      <p id="tut-desc"></p>
       <p id="tut-progress"></p>
-      <div class="tut-hud-actions">
-        <button id="tut-hud-skip">跳过本课</button>
-        <button id="tut-hud-exit">退出教程</button>
-      </div>
+    </div>
+
+    <!-- 教程操作按钮：固定在右上角，不遮挡中央文字和圆盘 -->
+    <div id="tut-actions" hidden>
+      <button id="tut-hud-skip">跳过本课</button>
+      <button id="tut-hud-exit">退出教程</button>
     </div>
 
     <!-- 倒数数字 -->

@@ -611,7 +611,6 @@ input[type="range"]::-moz-range-thumb {
   overflow: hidden;
 }
 
-
 #game-canvas {
   display: block;
   width: 100vw;
@@ -868,59 +867,66 @@ input[type="range"]::-moz-range-thumb {
 /* --------------------------------------------------------------------------
    教程 HUD（游戏内，左上角）
    -------------------------------------------------------------------------- */
+/* --------------------------------------------------------------------------
+   教程提示：画面正中，纯文字浮层（无底框，不遮挡演示）
+   -------------------------------------------------------------------------- */
 #tutorial-hud {
   position: fixed;
-  top: 13%;
+  /* 水平居中、垂直偏上（避开圆盘中心和底部按键区） */
   left: 50%;
-  z-index: 8;
-  width: min(760px, 88vw);
-  padding: 20px 28px 16px;
-  border-radius: 16px;
-  background: rgba(23, 23, 42, 0.88);
-  border: 1px solid var(--cyan-soft);
-  backdrop-filter: blur(8px);
-  /* 注意：整体设为 none 防止挡住手势，但按钮要单独恢复 auto */
-  pointer-events: none;
-  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.5);
+  top: 11%;
   transform: translateX(-50%);
+  z-index: 8;
+  width: min(820px, 90vw);
+  padding: 0;
+  border: none;
+  background: none;
+  backdrop-filter: none;
+  box-shadow: none;
+  /* 整体 none 防止挡住手势 */
+  pointer-events: none;
   text-align: center;
 }
 
 /* HUD 里的操作按钮必须可点 */
-.tut-hud-actions {
+/* 教程操作按钮：固定右上角，独立于文字，不遮挡中央 */
+#tut-actions {
+  position: fixed;
+  top: 20px;
+  right: 20px;
+  z-index: 12;
   display: flex;
-  gap: 10px;
-  justify-content: center;
-  margin-top: 14px;
-  padding-top: 12px;
-  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  flex-direction: column;
+  gap: 8px;
   pointer-events: auto;
 }
 
-.tut-hud-actions button {
-  flex: 1;
-  padding: 7px 8px;
-  font-size: 12px;
-  border-radius: 8px;
-  background: transparent;
+#tut-actions button {
+  min-width: 108px;
+  padding: 9px 16px;
+  font-size: 13px;
+  border-radius: 9px;
+  background: rgba(23, 23, 42, 0.85);
   border: 1px solid var(--cyan-soft);
   color: var(--cyan);
   cursor: pointer;
+  backdrop-filter: blur(6px);
   transition: all 0.15s ease;
 }
 
-.tut-hud-actions button:hover {
-  background: rgba(0, 212, 255, 0.12);
+#tut-actions button:hover {
+  background: rgba(0, 212, 255, 0.14);
   filter: brightness(1.2);
 }
 
+/* 退出按钮用红色系，和「跳过」区分开，避免误点 */
 #tut-hud-exit {
   border-color: rgba(255, 59, 107, 0.5);
   color: var(--accent);
 }
 
 #tut-hud-exit:hover {
-  background: rgba(255, 59, 107, 0.12);
+  background: rgba(255, 59, 107, 0.14);
 }
 
 #tut-dots {
@@ -965,6 +971,9 @@ input[type="range"]::-moz-range-thumb {
   letter-spacing: 1px;
   margin-bottom: 12px;
   min-height: 84px;
+  /* 多重描边：即使背后是亮色曲绘也读得清 */
+  -webkit-text-stroke: 1px rgba(0, 0, 0, 0.55);
+  paint-order: stroke fill;
   text-shadow: 0 2px 12px rgba(0, 0, 0, 0.85);
   display: flex;
   align-items: center;
@@ -977,13 +986,8 @@ input[type="range"]::-moz-range-thumb {
   text-shadow: 0 0 16px rgba(255, 213, 74, 0.65);
 }
 
-/* 讲解文字容器 */
-.tut-tip-wrap {
-  position: relative;
-}
 
-/* 右上角的「1 / 3」计数 */
-/* 讲解条数计数（放在正文上方居中，不再缩在角落） */
+/* 讲解条数计数（正文上方居中） */
 #tut-tip-count {
   display: block;
   color: var(--cyan);

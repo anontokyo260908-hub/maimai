@@ -32,6 +32,13 @@ const Tutorial = (function () {
   const COUNTDOWN_MS = 3000;        // 倒数 3 秒（3 → 2 → 1）
   const FIRST_NOTE_BEAT = 4;        // 练习开始后第 4 拍出第一个音符
 
+  // 教程音符统一放在圆盘【最下面两个键】，因为：
+  //   · 手在画面下方，抬起来打得顺，识别也更稳
+  //   · 上方需要抬手到脸部高度，摄像头容易只拍到半个手掌
+  // 角度索引：0=正上，2=右，3=右下，4=正下，5=左下，6=左
+  const BTN_RIGHT = 3;              // 右下
+  const BTN_LEFT = 5;               // 左下
+
   // -------------------------------------------------------------------------
   // 课程定义
   // -------------------------------------------------------------------------
@@ -49,10 +56,10 @@ const Tutorial = (function () {
       ],
       passNeed: 4,
       pattern: [
-        { beat: FIRST_NOTE_BEAT + 0, type: 'tap', angle: 0 },
-        { beat: FIRST_NOTE_BEAT + 2, type: 'tap', angle: 2 },
-        { beat: FIRST_NOTE_BEAT + 4, type: 'tap', angle: 4 },
-        { beat: FIRST_NOTE_BEAT + 6, type: 'tap', angle: 6 },
+        { beat: FIRST_NOTE_BEAT + 0, type: 'tap', angle: BTN_RIGHT },
+        { beat: FIRST_NOTE_BEAT + 2, type: 'tap', angle: BTN_LEFT },
+        { beat: FIRST_NOTE_BEAT + 4, type: 'tap', angle: BTN_RIGHT },
+        { beat: FIRST_NOTE_BEAT + 6, type: 'tap', angle: BTN_LEFT },
       ],
     },
     {
@@ -65,9 +72,9 @@ const Tutorial = (function () {
       ],
       passNeed: 3,
       pattern: [
-        { beat: FIRST_NOTE_BEAT + 0, type: 'hold', angle: 0, beats: 1 },
-        { beat: FIRST_NOTE_BEAT + 4, type: 'hold', angle: 3, beats: 1 },
-        { beat: FIRST_NOTE_BEAT + 8, type: 'hold', angle: 5, beats: 1.5 },
+        { beat: FIRST_NOTE_BEAT + 0, type: 'hold', angle: BTN_RIGHT, beats: 1 },
+        { beat: FIRST_NOTE_BEAT + 4, type: 'hold', angle: BTN_LEFT, beats: 1 },
+        { beat: FIRST_NOTE_BEAT + 8, type: 'hold', angle: BTN_RIGHT, beats: 1.5 },
       ],
     },
     {
@@ -80,10 +87,10 @@ const Tutorial = (function () {
       ],
       passNeed: 4,
       pattern: [
-        { beat: FIRST_NOTE_BEAT + 0, type: 'tap', angle: 1, double: 3 },
-        { beat: FIRST_NOTE_BEAT + 4, type: 'tap', angle: 5, double: 7 },
-        { beat: FIRST_NOTE_BEAT + 8, type: 'tap', angle: 0, double: 4 },
-        { beat: FIRST_NOTE_BEAT + 12, type: 'tap', angle: 2, double: 6 },
+        { beat: FIRST_NOTE_BEAT + 0, type: 'tap', angle: BTN_RIGHT, double: BTN_LEFT },
+        { beat: FIRST_NOTE_BEAT + 4, type: 'tap', angle: BTN_LEFT, double: BTN_RIGHT },
+        { beat: FIRST_NOTE_BEAT + 8, type: 'tap', angle: BTN_RIGHT, double: BTN_LEFT },
+        { beat: FIRST_NOTE_BEAT + 12, type: 'tap', angle: BTN_LEFT, double: BTN_RIGHT },
       ],
     },
     {
@@ -96,9 +103,9 @@ const Tutorial = (function () {
       ],
       passNeed: 3,
       pattern: [
-        { beat: FIRST_NOTE_BEAT + 0, type: 'slide', from: 0, to: 2 },
-        { beat: FIRST_NOTE_BEAT + 4, type: 'slide', from: 5, to: 3 },
-        { beat: FIRST_NOTE_BEAT + 8, type: 'slide', from: 6, to: 1 },
+        { beat: FIRST_NOTE_BEAT + 0, type: 'slide', from: BTN_RIGHT, to: BTN_LEFT },
+        { beat: FIRST_NOTE_BEAT + 4, type: 'slide', from: BTN_LEFT, to: BTN_RIGHT },
+        { beat: FIRST_NOTE_BEAT + 8, type: 'slide', from: BTN_RIGHT, to: BTN_LEFT },
       ],
     },
     {
@@ -111,9 +118,9 @@ const Tutorial = (function () {
       ],
       passNeed: 3,
       pattern: [
-        { beat: FIRST_NOTE_BEAT + 0, type: 'touch', zone: 'B', zi: 3, angle: 1 },
-        { beat: FIRST_NOTE_BEAT + 4, type: 'touch', zone: 'C', zi: 1, angle: 4 },
-        { beat: FIRST_NOTE_BEAT + 8, type: 'touch', zone: 'B', zi: 7, angle: 6 },
+        { beat: FIRST_NOTE_BEAT + 0, type: 'touch', zone: 'B', zi: 3, angle: BTN_RIGHT },
+        { beat: FIRST_NOTE_BEAT + 4, type: 'touch', zone: 'C', zi: 1, angle: BTN_LEFT },
+        { beat: FIRST_NOTE_BEAT + 8, type: 'touch', zone: 'B', zi: 7, angle: BTN_RIGHT },
       ],
     },
   ];
@@ -408,8 +415,8 @@ const Tutorial = (function () {
       demoTailHit = false;
     }
 
-    // 判定点选正上方（angle 0），位置醒目
-    const angleIdx = 0;
+    // 演示位置和实际练习保持一致：底部右侧那个键
+    const angleIdx = BTN_RIGHT;
     const ang = angleIdx * TWO_PI / 8 - PI / 2 + ROTATION_OFFSET;
     const dx = cos(ang);
     const dy = sin(ang);
@@ -447,8 +454,8 @@ const Tutorial = (function () {
 
     if (kind === 'slide') {
       // 滑动演示：箭头轨道 + 星星沿弧线滑过去
-      const fromI = 0;
-      const toI = 2;
+      const fromI = BTN_RIGHT;
+      const toI = BTN_LEFT;
 
       // ---- 箭头轨道（复用正式游玩的 drawSlideArrows，保证表现一致）----
       drawSlideArrows(fromI, toI, { alpha: 1, weight: 6, count: 5, armLen: 16 });
@@ -598,8 +605,8 @@ const Tutorial = (function () {
     circle(x1, y1, isDouble ? 38 : 34);
 
     if (isDouble) {
-      // 双压：对面再演示一个
-      const ang2 = 4 * TWO_PI / 8 - PI / 2 + ROTATION_OFFSET;
+      // 双压：另一只手按底部左边那个键
+      const ang2 = BTN_LEFT * TWO_PI / 8 - PI / 2 + ROTATION_OFFSET;
       const x2 = baseX + cos(ang2) * r1;
       const y2 = baseY + sin(ang2) * r1;
       circle(x2, y2, 38);
@@ -649,6 +656,8 @@ const Tutorial = (function () {
 
     const box = el('tutorial-hud');
     if (box) box.hidden = false;
+    const actions = el('tut-actions');
+    if (actions) actions.hidden = false;
 
     const title = el('tut-title');
     if (title) title.textContent = lesson.title;
@@ -771,6 +780,8 @@ const Tutorial = (function () {
   function hideTutorialHud() {
     const box = el('tutorial-hud');
     if (box) box.hidden = true;
+    const actions = el('tut-actions');
+    if (actions) actions.hidden = true;
     const card = el('tut-result');
     if (card) card.hidden = true;
     setCountdown('');
