@@ -399,6 +399,15 @@ const Tutorial = (function () {
     const kind = lesson.id;
     const phase = (elapsed % DEMO_CYCLE) / DEMO_CYCLE;
 
+    // 每轮循环开始时重置「首判/尾判已触发」标记，
+    // 否则第二轮开始就不会再放特效了
+    const cycleIdx = Math.floor(elapsed / DEMO_CYCLE);
+    if (cycleIdx !== lastDemoCycle) {
+      lastDemoCycle = cycleIdx;
+      demoHeadHit = false;
+      demoTailHit = false;
+    }
+
     // 判定点选正上方（angle 0），位置醒目
     const angleIdx = 0;
     const ang = angleIdx * TWO_PI / 8 - PI / 2 + ROTATION_OFFSET;
@@ -437,74 +446,138 @@ const Tutorial = (function () {
     }
 
     if (kind === 'slide') {
-      // 滑动：星星沿弧线从 0 走到 2
-      const p = constrain(phase / DEMO_HIT_AT, 0, 1);
+      // 滑动演示：箭头轨道 + 星星沿弧线滑过去
       const fromI = 0;
       const toI = 2;
-      const idx = fromI + (toI - fromI) * p;
+
+      // ---- 箭头轨道（复用正式游玩的 drawSlideArrows，保证表现一致）----
+      drawSlideArrows(fromI, toI, { alpha: 1, weight: 6, count: 5, armLen: 16 });
+
+      // ---- 星星沿弧线移动 ----
+      // 0~70% 从起点滑到终点，之后停在终点淡出
+      const moveP = constrain(phase / DEMO_HIT_AT, 0, 1);
+      const idx = fromI + (toI - fromI) * moveP;
       const a2 = idx * TWO_PI / 8 - PI / 2 + ROTATION_OFFSET;
       const sx = baseX + cos(a2) * judgeRadius;
       const sy = baseY + sin(a2) * judgeRadius;
 
-      // 轨道弧
-      noFill();
-      stroke(255, 213, 74, 80);
-      strokeWeight(4);
-      for (let k = 0; k < 24; k++) {
-        const t0 = k / 24;
-        const t1 = (k + 1) / 24;
-        const i0 = fromI + (toI - fromI) * t0;
-        const i1 = fromI + (toI - fromI) * t1;
-        const ra = i0 * TWO_PI / 8 - PI / 2 + ROTATION_OFFSET;
-        const rb = i1 * TWO_PI / 8 - PI / 2 + ROTATION_OFFSET;
-        line(baseX + cos(ra) * judgeRadius, baseY + sin(ra) * judgeRadius,
-             baseX + cos(rb) * judgeRadius, baseY + sin(rb) * judgeRadius);
+      // 星星自转
+      const rot = (elapsed / 620) % TWO_PI;
+      // 滑到终点后淡出
+      const starAlpha = phase > DEMO_HIT_AT
+        ? constrain(1 - (phase - DEMO_HIT_AT) / 0.2, 0, 1)
+        : 1;
+
+      drawStar(sx, sy, 26, 11, { rot, alpha: starAlpha });
+
+      // 在起点放一个「起手提示」圆环，告诉玩家从这里开始
+      if (phase < 0.2) {
+        const t0 = phase / 0.2;
+        const a0 = fromI * TWO_PI / 8 - PI / 2 + ROTATION_OFFSET;
+        const x0 = baseX + cos(a0) * judgeRadius;
+        const y0 = baseY + sin(a0) * judgeRadius;
+        noFill();
+        stroke(color(255, 213, 74, 200 * (1 - t0)));
+        strokeWeight(3);
+        circle(x0, y0, 40 + 50 * t0);
       }
 
-      // 星星
-      drawStar(sx, sy, 22, 9);
       maybeDemoHit(phase, sx, sy);
       pop();
       return;
     }
 
     if (kind === 'hold') {
-      // 长按：演示「按住后整条带子继续外走」
+      // 长按演示：完整演示「头部压线 → 按住 → 带子外走 → 尾部压线结算」
+      //
+      // 时间轴（phase 0~1）：
+      //   0    ~ 65%   头部从圆心飞向判定圈
+      //   65%          头部压线（首判点，放一次打击特效）
+      //   65%  ~ 85%   按住，整条带子继续外走，尾部靠近判定圈
+      //   85%          尾部压线（尾判点，再放一次特效）
+      //   85%  ~ 100%  整体淡出
       const travel = 2000;
-      const durMs = 500;                       // 演示用的持续时长
-      const lenPx = durMs / travel * judgeRadius;
+      const durMs = 700;                        // 演示用的持续时长
+      const lenRatio = durMs / travel;          // 长条长度（以 R 为单位）
+      const lenPx = lenRatio * judgeRadius;
 
-      // phase 0~1 映射到「头部从 0 走到 1+dur/travel」
-      const total = 1 + durMs / travel;
-      const headP = phase * total;
+      // 头部进度：0 → 1 飞到判定圈，之后 1 → 1+lenRatio 继续外走
+      let headP;
+      const HEAD_AT = 0.65;                     // 头部压线发生在 65%
+      const TAIL_AT = 0.85;                     // 尾部压线发生在 85%
+
+      if (phase < HEAD_AT) {
+        headP = phase / HEAD_AT;                 // 0 → 1
+      } else {
+        // 65%~85% 之间走到 1+lenRatio；之后保持
+        const k = constrain((phase - HEAD_AT) / (TAIL_AT - HEAD_AT), 0, 1);
+        headP = 1 + lenRatio * k;
+      }
+
       const headR = headP * judgeRadius;
       const tailR = max(0, headR - lenPx);
 
       const head = polarPosition(angleIdx, headR);
       const tail = polarPosition(angleIdx, tailR);
 
-      // 按住期间（过了命中点）：显示脉冲
-      const holdingPhase = phase > DEMO_HIT_AT;
+      // 过了首判点就算「按住中」
+      const holding = phase >= HEAD_AT;
+      // 整体透明度：尾部压线后淡出
+      const fade = phase > TAIL_AT ? constrain(1 - (phase - TAIL_AT) / 0.15, 0, 1) : 1;
 
+      // ---- 长条本体 ----
       strokeCap(ROUND);
-      stroke(color(255, 213, 74, holdingPhase ? 230 : 170));
+      stroke(color(255, 213, 74, (holding ? 225 : 165) * fade));
       strokeWeight(24);
       line(tail.x, tail.y, head.x, head.y);
 
+      // ---- 头部圆圈（首判点）----
       noFill();
-      stroke(255, 213, 74);
+      stroke(color(255, 213, 74, 255 * fade));
       strokeWeight(6);
       circle(head.x, head.y, 34);
 
-      if (holdingPhase) {
+      // ---- 尾部圆圈（尾判点）----
+      // 这是之前漏掉的：原版 HOLD 有两个头，尾部也是要画出来的
+      if (tailR > 0) {
+        // 尾部还没到判定圈时正常画；接近判定圈时高亮
+        const tailNearRing = tailR > judgeRadius * 0.85;
+        if (tailNearRing) {
+          const tw = 0.5 + 0.5 * sin(elapsed / 70);
+          noFill();
+          stroke(color(255, 255, 255, (120 + 100 * tw) * fade));
+          strokeWeight(3);
+          circle(tail.x, tail.y, 34 + 12 * tw);
+        }
+        noFill();
+        stroke(color(255, 213, 74, 255 * fade));
+        strokeWeight(6);
+        circle(tail.x, tail.y, 34);
+      }
+
+      // ---- 按住中的脉冲光 ----
+      if (holding && phase < TAIL_AT) {
         const pulse = 0.5 + 0.5 * sin(elapsed / 90);
         noFill();
-        stroke(255, 213, 74, 60 + 90 * pulse);
+        stroke(color(255, 213, 74, (60 + 90 * pulse) * fade));
         strokeWeight(3);
         circle(head.x, head.y, 34 + 18 * pulse);
       }
 
-      maybeDemoHit(phase, head.x, head.y);
+      // ---- 两个判定点的特效 ----
+      // 首判：头部压线
+      if (phase >= HEAD_AT && !demoHeadHit) {
+        demoHeadHit = true;
+        if (typeof HitFX !== 'undefined') HitFX.spawn(head.x, head.y, 'perfect');
+        if (typeof blip === 'function') blip(1046, 0.10, 0.22, 'sine', { slideTo: 1318 });
+      }
+      // 尾判：尾部压线
+      if (phase >= TAIL_AT && !demoTailHit) {
+        demoTailHit = true;
+        if (typeof HitFX !== 'undefined') HitFX.spawn(tail.x, tail.y, 'perfect');
+        if (typeof blip === 'function') blip(1318, 0.12, 0.24, 'sine', { slideTo: 1760 });
+      }
+
       pop();
       return;
     }
@@ -547,6 +620,9 @@ const Tutorial = (function () {
 
   /** 演示到「命中点」时放一次特效 + 音效 */
   let lastDemoHitCycle = -1;
+  let lastDemoCycle = -1;    // 当前是第几轮演示循环
+  let demoHeadHit = false;   // HOLD 演示：首判是否已触发
+  let demoTailHit = false;   // HOLD 演示：尾判是否已触发
   function maybeDemoHit(phase, x, y) {
     if (phase < DEMO_HIT_AT) return;
     // 用「第几个循环」去重，保证每个循环只触发一次

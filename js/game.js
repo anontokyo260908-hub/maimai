@@ -1487,54 +1487,66 @@ function drawSlideNote(n, now) {
   const from = n.fromAngle ?? n.angle;
   const to = n.toAngle ?? n.angle;
 
-  // ---- 箭头轨道：沿 from → to 的弧 ----
-  push();
-  noFill();
-  strokeCap(ROUND);
-  strokeJoin(ROUND);
-  stroke(yellow75());
-  strokeWeight(6);
+  // ---- 箭头轨道（和教程演示共用同一个函数）----
+  drawSlideArrows(from, to, { alpha: 1, weight: 6, count: 5, armLen: 16 });
 
-  const arrows = 5;
-  const armLen = 16;
-  const dir = Math.sign(to - from) || 1;
-
-  for (let k = 0; k < arrows; k++) {
-    const t = (k + 0.5) / arrows;
-    const angIndex = from + (to - from) * t;
-    const angRad = angIndex * TWO_PI / 8 - PI / 2 + ROTATION_OFFSET;
-    const x = centerX + cos(angRad) * judgeRadius;
-    const y = centerY + sin(angRad) * judgeRadius;
-
-    const tangent = angRad + (dir > 0 ? HALF_PI : -HALF_PI);
-    const tx = cos(tangent);
-    const ty = sin(tangent);
-
-    const backX = x - tx * armLen;
-    const backY = y - ty * armLen;
-    const wingX = -ty * armLen * 0.75;
-    const wingY = tx * armLen * 0.75;
-
-    line(x, y, backX + wingX, backY + wingY);
-    line(x, y, backX - wingX, backY - wingY);
-  }
-  pop();
-
-  // ---- 星星本体（沿弧线移动）----
+  // ---- 星星本体（沿弧线移动，缓慢自转）----
   const pos = notePosition(n, now);
-  drawStar(pos.x, pos.y, 26, 11);
+  // 自转速度：按音符自身 hitTime 做相位，避免所有星星同步转
+  const rot = (millis() / 620 + (n.hitTime % 1000) / 1000 * TWO_PI) % TWO_PI;
+  drawStar(pos.x, pos.y, 26, 11, { rot });
 }
 
 /**
  * 在 (cx, cy) 处画一个圆角大五角星。
  */
-function drawStar(cx, cy, outerR, innerR) {
+/**
+ * 画一个 maimai 风格的星星。
+ *
+ * 和原版的差异都补上了：
+ *   · 五角星本体（圆角）
+ *   · 中间镂空（不是实心，能看到判定圈）
+ *   · 内圈高光，让它有立体感
+ *   · 可选的旋转角度，滑动时会慢慢转
+ *
+ * @param {number} cx 中心 x
+ * @param {number} cy 中心 y
+ * @param {number} outerR 外接圆半径
+ * @param {number} innerR 内接圆半径
+ * @param {object} opts { rot: 旋转弧度, alpha: 透明度倍率, color: 覆盖颜色 }
+ */
+function drawStar(cx, cy, outerR, innerR, opts) {
+  const o = opts || {};
+  const rot = o.rot || 0;
+  const alpha = o.alpha === undefined ? 1 : o.alpha;
+  const colStr = o.color || STAR_COLOR;
+
   push();
   translate(cx, cy);
+  rotate(rot);
 
-  fill(STAR_COLOR);
-  stroke(STAR_COLOR);
-  strokeWeight(8);
+  const base = color(colStr);
+  base.setAlpha(255 * alpha);
+
+  // ---- 外发光：让星星在深色背景上更亮 ----
+  const glow = color(colStr);
+  glow.setAlpha(70 * alpha);
+  noStroke();
+  fill(glow);
+  beginShape();
+  for (let i = 0; i < 10; i++) {
+    const r = (i % 2 === 0 ? outerR : innerR) * 1.35;
+    const a = i * PI / 5 - PI / 2;
+    vertex(cos(a) * r, sin(a) * r);
+  }
+  endShape(CLOSE);
+
+  // ---- 星形本体：描边 + 半透明填充 ----
+  const fillCol = color(colStr);
+  fillCol.setAlpha(90 * alpha);
+  fill(fillCol);
+  stroke(base);
+  strokeWeight(6);
   strokeJoin(ROUND);
   strokeCap(ROUND);
 
@@ -1545,6 +1557,90 @@ function drawStar(cx, cy, outerR, innerR) {
     vertex(cos(a) * r, sin(a) * r);
   }
   endShape(CLOSE);
+
+  // ---- 中心小亮点（高光）----
+  const hi = color(255, 255, 255);
+  hi.setAlpha(200 * alpha);
+  noStroke();
+  fill(hi);
+  circle(0, 0, outerR * 0.34);
+
+  pop();
+}
+
+/**
+ * 画 slide 的箭头轨道（判定圈上一串指向滑动方向的箭头）。
+ *
+ * 正式游玩和教程演示共用这一个函数，保证两处表现一致。
+ *
+ * @param {number} from 起始角度索引（0~7）
+ * @param {number} to   结束角度索引
+ * @param {object} opts { alpha, weight, count, armLen }
+ */
+function drawSlideArrows(from, to, opts) {
+  const o = opts || {};
+  const alpha = o.alpha === undefined ? 1 : o.alpha;
+  const weight = o.weight === undefined ? 6 : o.weight;
+  const count = o.count === undefined ? 5 : o.count;
+  const armLen = o.armLen === undefined ? 16 : o.armLen;
+
+  const dir = Math.sign(to - from) || 1;
+
+  push();
+  noFill();
+  strokeCap(ROUND);
+  strokeJoin(ROUND);
+
+  // ---- 轨道底线：一串淡淡的弧段，指示整条滑动路径 ----
+  const segs = 32;
+  for (let k = 0; k < segs; k++) {
+    const t0 = k / segs;
+    const t1 = (k + 1) / segs;
+    const i0 = from + (to - from) * t0;
+    const i1 = from + (to - from) * t1;
+    const ra = i0 * TWO_PI / 8 - PI / 2 + ROTATION_OFFSET;
+    const rb = i1 * TWO_PI / 8 - PI / 2 + ROTATION_OFFSET;
+
+    // 弧线越靠近起点越淡，靠近终点（箭头方向）越实
+    const a = (0.18 + 0.42 * t0) * alpha;
+    const c = color(HOLD_COLOR);
+    c.setAlpha(255 * a);
+    stroke(c);
+    strokeWeight(weight * 0.45);
+    line(
+      centerX + cos(ra) * judgeRadius, centerY + sin(ra) * judgeRadius,
+      centerX + cos(rb) * judgeRadius, centerY + sin(rb) * judgeRadius
+    );
+  }
+
+  // ---- 箭头本体 ----
+  for (let k = 0; k < count; k++) {
+    const t0 = (k + 0.5) / count;
+    const angIndex = from + (to - from) * t0;
+    const angRad = angIndex * TWO_PI / 8 - PI / 2 + ROTATION_OFFSET;
+    const x = centerX + cos(angRad) * judgeRadius;
+    const y = centerY + sin(angRad) * judgeRadius;
+
+    // 切线方向 = 箭头朝向
+    const tangent = angRad + (dir > 0 ? HALF_PI : -HALF_PI);
+    const tx = cos(tangent);
+    const ty = sin(tangent);
+
+    const backX = x - tx * armLen;
+    const backY = y - ty * armLen;
+    const wingX = -ty * armLen * 0.75;
+    const wingY = tx * armLen * 0.75;
+
+    // 越靠后的箭头越亮，形成「往这边走」的引导
+    const a = (0.55 + 0.45 * t0) * alpha;
+    const c = color(HOLD_COLOR);
+    c.setAlpha(255 * a);
+    stroke(c);
+    strokeWeight(weight);
+
+    line(x, y, backX + wingX, backY + wingY);
+    line(x, y, backX - wingX, backY - wingY);
+  }
 
   pop();
 }
