@@ -858,15 +858,19 @@ function drawFrame() {
   }
 
   // ---- 背景 ----
-  // 曲绘驱动：全屏是毛玻璃+压暗的曲绘，圆盘内屏是清晰曲绘。
-  // 两层都会随完成度从黑白被逐块点亮成彩色。
-  // 没有曲绘时 Background 会自动画占位背景。
-  const prog = achievement();
-  if (typeof Background !== 'undefined') {
-    Background.setProgress(prog);
-    Background.drawBackdrop(width, height);
+  // 教程模式：不画曲绘，用纯深色底，让玩家专注看音符和文字提示。
+  // 正式游玩：曲绘驱动（全屏毛玻璃+压暗，圆盘内屏清晰），
+  //           两层都随完成度从黑白被逐块点亮成彩色。
+  if (isTutorialMode()) {
+    drawTutorialBackdrop();
   } else {
-    drawFallbackBg();
+    const prog = achievement();
+    if (typeof Background !== 'undefined') {
+      Background.setProgress(prog);
+      Background.drawBackdrop(width, height);
+    } else {
+      drawFallbackBg();
+    }
   }
 
   // 注意：这里【不再绘制摄像头画面】。
@@ -946,8 +950,10 @@ function yellow75() {
 // 绘制：中心圆盘
 // ---------------------------------------------------------------------------
 function drawDisc() {
-  // 1) 圆盘内屏：曲绘清晰版（带随完成度点亮的黑白→彩色效果）
-  if (typeof Background !== 'undefined' && Background.hasArt()) {
+  // 1) 圆盘内屏
+  //    正式游玩：显示曲绘（清晰版，随完成度点亮）
+  //    教程模式：不显示曲绘，只留一圈边框，避免干扰读音符
+  if (!isTutorialMode() && typeof Background !== 'undefined' && Background.hasArt()) {
     Background.drawDiscArt(centerX, centerY, discRadius);
   }
 
@@ -979,6 +985,31 @@ function drawFallbackBg() {
     fill(c);
     rect(0, i, width, 4);
   }
+  pop();
+}
+
+/**
+ * 教程专用背景：纯深色 + 极淡的同心圆，不画曲绘。
+ *
+ * 为什么不画曲绘：教程的重点是让玩家看清音符和文字提示，
+ * 背景越干净越好。而且教程是「测试用」，不需要绑定具体歌曲。
+ */
+function drawTutorialBackdrop() {
+  push();
+  background(10, 12, 22);
+
+  // 极淡的径向渐变，让圆盘区域稍亮一点
+  noStroke();
+  const cx = width * 0.5;
+  const cy = height * 0.55;
+  const maxR = Math.max(width, height) * 0.7;
+  for (let r = maxR; r > 0; r -= 6) {
+    const t = r / maxR;
+    const c = lerpColor(color(16, 19, 34), color(8, 9, 16), t);
+    fill(c);
+    circle(cx, cy, r * 2);
+  }
+
   pop();
 }
 
@@ -2399,11 +2430,31 @@ function drawEmptyEffects() {
  *   · 不检查歌曲结束
  * 其余（音符系统、判定、手势）完全复用，保证教程练的手感和实战一致。
  */
+/**
+ * 切换教程模式的界面元素。
+ *   教程：隐藏完成度框（和暂停按钮会重叠，而且教程不算达成率）
+ *   正式：恢复显示
+ */
+function setTutorialChrome(on) {
+  const box = document.getElementById('achieve-box');
+  if (box) box.style.display = on ? 'none' : '';
+  const pauseBtn = document.getElementById('btn-pause');
+  if (pauseBtn) pauseBtn.style.display = on ? 'none' : '';
+}
+
 function startTutorial() {
   if (typeof Tutorial === 'undefined') {
     console.warn('[教程] 模块未加载');
     return;
   }
+
+  // 自己负责切屏，这样无论从按钮还是代码调用都能正确进入
+  hide('menu');
+  hide('tutorial');
+  hide('result');
+  show('game');
+
+  setTutorialChrome(true);
 
   gameStarted = true;
   gameEnded = false;
@@ -2443,6 +2494,9 @@ function startTutorial() {
 }
 
 function startGame() {
+  // 正式游玩：恢复完成度框和暂停按钮（教程里隐藏过）
+  setTutorialChrome(false);
+
   gameStarted = true;
   gameEnded = false;
   paused = false;
