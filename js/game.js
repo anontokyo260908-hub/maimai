@@ -142,10 +142,18 @@ let audioStartWall = 0;    // 歌曲开始播放时的 millis()，用于兜底�
 let pausedRawTime = 0;     // 暂停瞬间冻结的「原始音乐时间」(ms)
 let seekTargetMs = 0;      // 开局时希望跳到歌曲的哪个位置（用于判断 seek 是否生效）
 let seekDoneAt = 0;        // seek 完成时刻
+let tutorialStartWall = 0; // 教程本课开始时刻（millis），由教程模块写入
 
 /** 原始音乐时间（毫秒），不含 offset 补偿 */
 function rawTimeMs() {
   if (paused) return pausedRawTime;
+
+  // 教程模式：没有音乐，时间完全由系统时钟驱动。
+  // 教程模块在每课开始时把 lessonStartWall 记进 tutorialStartWall，
+  // 这里直接返回「从本课开始到现在过了多久」。
+  if (isTutorialMode()) {
+    return millis() - tutorialStartWall;
+  }
 
   if (clockMode === 'audio' && songReady()) {
     const t = songCurrentTime() * 1000;
@@ -157,6 +165,11 @@ function rawTimeMs() {
     return t;
   }
   return millis() - audioStartWall;
+}
+
+/** 当前是否处于教程模式 */
+function isTutorialMode() {
+  return typeof Tutorial !== 'undefined' && Tutorial.isActive();
 }
 
 /**
@@ -903,6 +916,13 @@ function drawFrame() {
     console.log('[手势] 状态:', 'recognizer=', !!recognizer,
       'video就绪=', !!video && video.elt.readyState >= 2,
       '检测到手数=', hands.length);
+  }
+
+  // 教程模式：鼓点、倒数、过关判定都由教程模块处理。
+  // 它和正式游玩走的是同一套音符/判定流程，所以手感一致。
+  if (isTutorialMode()) {
+    if (typeof Tutorial !== 'undefined') Tutorial.update();
+    return;   // 教程没有歌曲，不做「歌曲结束」检查
   }
 
   checkSongEnd(now);
@@ -2067,6 +2087,11 @@ function applyJudge(note, type, now) {
   updateJudgeHud();
   playJudgeSound(type);
 
+  // 教程模式：通知教程模块统计本课进度
+  if (isTutorialMode() && typeof Tutorial !== 'undefined') {
+    Tutorial.onNoteJudged(type);
+  }
+
   score += SCORE_TABLE[type];
   combo++;
   maxCombo = max(maxCombo, combo);
@@ -2097,6 +2122,11 @@ function applyMiss(note) {
   spawnMissEffect(note);
   combo = 0;
   updateCombo();
+
+  // 教程模式：MISS 也计入「已判定」，否则这一课永远结束不了
+  if (isTutorialMode() && typeof Tutorial !== 'undefined') {
+    Tutorial.onNoteJudged('miss');
+  }
 
   const idx = notes.indexOf(note);
   if (idx !== -1) notes.splice(idx, 1);
@@ -2359,6 +2389,59 @@ function drawEmptyEffects() {
 // ---------------------------------------------------------------------------
 // 游戏初始化入口
 // ---------------------------------------------------------------------------
+
+/**
+ * 开始互动教程。
+ *
+ * 和 startGame() 的区别：
+ *   · 不播放音乐（教程只有鼓点）
+ *   · 谱面由教程模块提供，时间源用系统时钟
+ *   · 不检查歌曲结束
+ * 其余（音符系统、判定、手势）完全复用，保证教程练的手感和实战一致。
+ */
+function startTutorial() {
+  if (typeof Tutorial === 'undefined') {
+    console.warn('[教程] 模块未加载');
+    return;
+  }
+
+  gameStarted = true;
+  gameEnded = false;
+  paused = false;
+  score = 0;
+  combo = 0;
+  maxCombo = 0;
+  judgeCounts = { perfect: 0, great: 0, good: 0, miss: 0 };
+  particles = [];
+  missEffects = [];
+  emptyEffects = [];
+  notes = [];
+
+  updateScore();
+  updateJudgeHud();
+  updateCombo();
+
+  // 摄像头 + 手势（教程同样需要手势）
+  if (!video && !cameraPending) warmupCamera();
+  if (!recognizer && !recognizerLoading) loadGestureRecognizer();
+
+  fistState = {};
+  holdTracker = {};
+  fistFrames = {};
+  pinchSmooth = {};
+
+  ensureSounds();
+
+  // 停掉可能正在播的音乐
+  stopSong();
+  songStarted = false;
+
+  // 交给教程模块（它会设置 chartNotes / tutorialStartWall / HUD）
+  Tutorial.start();
+
+  console.log('[教程] 互动教程已启动');
+}
+
 function startGame() {
   gameStarted = true;
   gameEnded = false;

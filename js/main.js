@@ -31,6 +31,18 @@ function bind(id, event, handler) {
 bind('btn-tutorial', 'click', () => show('tutorial'));
 bind('btn-tutorial-back', 'click', () => hide('tutorial'));
 
+// 开始互动教程：直接进游戏场景，由教程模块接管
+bind('btn-tutorial-start', 'click', () => {
+  if (typeof startTutorial !== 'function') {
+    console.warn('教程模块未加载');
+    return;
+  }
+  hide('tutorial');
+  hide('menu');
+  show('game');
+  startTutorial();
+});
+
 // 设置
 bind('btn-settings', 'click', () => show('settings'));
 bind('btn-settings-back', 'click', () => hide('settings'));

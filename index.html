@@ -47,20 +47,29 @@
     <button id="btn-tutorial-back">返回</button>
     <h2>教程</h2>
     <div class="tutorial-body">
+      <p class="tutorial-lead">
+        建议先跑一遍<b>互动教程</b>——它会一个一个教你每种音符怎么打，<br>
+        做对了才进下一课，全程有鼓点提示。
+      </p>
+      <button id="btn-tutorial-start" class="tutorial-start-btn">开始互动教程</button>
+
       <h3>目标</h3>
       <p>音乐响起后，判定圈外会不断有音符向判定点飞来。在音符抵达判定点的瞬间做出正确的动作，就能得分。</p>
 
-      <h3>三种音符</h3>
+      <h3>五种音符</h3>
       <ul>
         <li><span class="tag tag-tap">红色圆圈</span>：从圆心飞向某个判定点。抵达时<b>捏合</b>（拇指与食指合拢）即判定。</li>
         <li><span class="tag tag-hold">黄色长条</span>：带尾巴的长音符。<b>捏合后保持不松手</b>，直到整条黄色走完才算完成。</li>
+        <li><span class="tag tag-tap">黄色双圈</span>：两个判定点同时出现。<b>两只手同时捏合</b>，中间会画一条连线提示。</li>
         <li><span class="tag tag-star">黄色星星</span>：沿判定圈滑动。<b>顺着箭头方向挥动手臂</b>划过星星即判定。</li>
+        <li><span class="tag tag-touch">青色方块</span>：内屏触摸。<b>手掌盖住</b>即可，不需要捏合。</li>
       </ul>
 
       <h3>判定与计分</h3>
       <ul>
-        <li>PERFECT ±100ms（1000 分）／ GREAT ±200ms（500 分）／ GOOD ±320ms（100 分）</li>
+        <li>PERFECT ±110ms（1000 分）／ GREAT ±190ms（500 分）／ GOOD ±260ms（100 分）</li>
         <li>超出判定窗口未命中记为 MISS，并中断连击</li>
+        <li>完成度按 maimai 惯例计算，全 PERFECT 是 <b>101%</b></li>
       </ul>
 
       <h3>操作提示</h3>
@@ -218,6 +227,22 @@
 
     <!-- 暂停按钮（右上角） -->
     <button id="btn-pause">暂停</button>
+
+    <!-- ===== 教程 HUD ===== -->
+    <!-- 只在教程模式下显示 -->
+    <div id="tutorial-hud" hidden>
+      <div id="tut-dots"></div>
+      <h3 id="tut-title">第一课</h3>
+      <p id="tut-desc"></p>
+      <p id="tut-tip"></p>
+      <p id="tut-progress"></p>
+    </div>
+
+    <!-- 倒数数字 -->
+    <div id="tut-countdown" hidden></div>
+
+    <!-- 课程结果卡片 -->
+    <div id="tut-result" hidden></div>
   </section>
 
   <!-- 暂停弹窗 -->
@@ -243,6 +268,7 @@
   <script src="js/chart.js"></script>
   <script src="js/background.js"></script>
   <script src="js/align.js"></script>
+  <script src="js/tutorial.js"></script>
   <script src="js/main.js"></script>
   <script src="js/game.js"></script>
 </body>
