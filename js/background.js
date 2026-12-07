@@ -22,23 +22,23 @@ const Background = (function () {
   'use strict';
 
   // ---- 可调参数 ----
-  const BLOCK_COLS = 26;        // 背景方块列数（越大越细腻，开销越高）
-  const DISC_BLOCK_COLS = 12;   // 圆盘内屏方块列数
+  // 揭示粒度：把整张图切成 REVEAL_UNITS 个小块。
+  // 101% 的完成度按 0.01% 一步来算，正好是 10100 步，
+  // 所以切成 10100 块 = 「每 0.01% 点亮一块」，视觉上是细碎的随机亮点，
+  // 而不是一大片正方形。
+  const REVEAL_UNITS = 10100;
   const BLUR_PX = 24;           // 背景模糊半径
   let bgDarken = 0.40;          // 背景压暗（可由设置调整）
   const DISC_DARKEN = 0.20;     // 圆盘内屏压暗（轻微，保证音符可读）
+  const MIN_BLOCK_PX = 2;       // 块最小边长，防止小窗口下块太小
 
   /** 设置背景亮度（0.1~1.0），会触发重建 */
   function setDim(v) {
     const nv = Math.max(0.1, Math.min(1.0, v));
     if (Math.abs(nv - bgDarken) < 0.001) return;
     bgDarken = nv;
-    // 灰度版和彩色版都要按新亮度重画
-    bgGray = bgColor = null;
-    bgCanvas = null;
-    bgW = bgH = 0;
-    bgBlocks = [];
-    lastApplied = -1;
+    // 灰度版和彩色版都要按新亮度重画，方块与游标一并重置
+    resetBuffers();
   }
 
   // ---- 状态 ----
@@ -61,7 +61,10 @@ const Background = (function () {
   let discBlocks = [];
 
   let progress = 0;
-  let lastApplied = -1;
+  let bgLastApplied = -1;    // 背景层上次应用的进度
+  let discLastApplied = -1;  // 圆盘层上次应用的进度（必须独立，见 applyReveal 注释）
+  let bgCursor = 0;          // 背景已点亮的块数（配合排序后的方块表）
+  let discCursor = 0;        // 圆盘已点亮的块数
 
   // -------------------------------------------------------------------------
   // 加载
@@ -123,8 +126,10 @@ const Background = (function () {
 
     img = null;
     imgReady = false;
-    // 用 log 而不是 warn：缺图是正常情况（比如只给一首歌配了曲绘），不该刷红
-    console.log('[背景] 未找到曲绘，使用占位背景。试过：', tried.join(', '));
+    // 缺图是正常情况（比如只给一首歌配了曲绘），用 log 而不是 warn
+    // 注意：浏览器仍会在控制台记一条 net::ERR_FILE_NOT_FOUND，
+    // 那是 new Image() 找不到文件时的必然行为，无法屏蔽，也不影响功能。
+    console.log('[背景] 该曲暂无曲绘，使用占位背景');
     return false;
   }
 
@@ -136,7 +141,9 @@ const Background = (function () {
     discSize = 0;
     bgBlocks = [];
     discBlocks = [];
-    lastApplied = -1;
+    bgCursor = 0;
+    discCursor = 0;
+    bgLastApplied = -1; discLastApplied = -1;
   }
 
   function invalidate() { resetBuffers(); }
@@ -165,22 +172,41 @@ const Background = (function () {
     ctx.drawImage(imageEl, (w - dw) / 2, (h - dh) / 2, dw, dh);
   }
 
-  /** 生成方块网格，每块一个随机阈值 */
-  function makeBlocks(w, h, cols) {
-    const c = Math.max(2, Math.round(cols));
-    const size = w / c;
-    const rows = Math.max(1, Math.ceil(h / size));
+  /**
+   * 生成揭示用的方块网格。
+   *
+   * 关键设计：块数固定为 REVEAL_UNITS（10100），而不是按列数算。
+   * 这样「每 0.01% 完成度点亮一块」是精确对应的：
+   *   完成度 50% → 点亮 5050 块 → 恰好一半
+   *
+   * 块的大小 = 整张图面积 / 10100，所以：
+   *   1400x800 的窗口 → 每块约 10x11 像素（细碎）
+   *   手机上 800x600   → 每块约 7x7 像素
+   * 视觉上就是「一点点亮起来」的噪点效果，而不是大片色块。
+   *
+   * @param {number} w 画布宽
+   * @param {number} h 画布高
+   * @param {number} units 目标块数
+   */
+  function makeBlocks(w, h, units) {
+    const total = Math.max(64, Math.round(units));
+    // 按面积均分：每块边长 ≈ sqrt(面积/块数)
+    const side = Math.max(MIN_BLOCK_PX, Math.sqrt((w * h) / total));
+    const cols = Math.max(1, Math.round(w / side));
+    const rows = Math.max(1, Math.round(h / side));
+
+    const bw = w / cols;
+    const bh = h / rows;
+
     const out = [];
     for (let r = 0; r < rows; r++) {
-      for (let col = 0; col < c; col++) {
-        const x = col * size;
-        const y = r * size;
-        const bw = Math.min(size, w - x);
-        const bh = Math.min(size, h - y);
-        if (bw <= 0.5 || bh <= 0.5) continue;
+      for (let c = 0; c < cols; c++) {
+        const x = c * bw;
+        const y = r * bh;
         out.push({
-          x: Math.round(x), y: Math.round(y),
-          w: Math.max(1, Math.round(bw)), h: Math.max(1, Math.round(bh)),
+          // 用浮点坐标 + 略微外扩，避免块之间出现 1px 缝隙（抗锯齿白线）
+          x: x, y: y,
+          w: bw + 0.5, h: bh + 0.5,
           threshold: Math.random(),
           revealed: false,
         });
@@ -217,8 +243,9 @@ const Background = (function () {
     ctx = bgCanvas.getContext('2d');
     ctx.drawImage(bgGray, 0, 0);
 
-    bgBlocks = makeBlocks(w, h, BLOCK_COLS);
-    lastApplied = -1;
+    bgBlocks = makeBlocks(w, h, REVEAL_UNITS);
+    sortBlocks(bgBlocks);
+    bgLastApplied = -1; discLastApplied = -1;
   }
 
   function buildDisc(size) {
@@ -246,7 +273,18 @@ const Background = (function () {
     ctx = discCanvas.getContext('2d');
     ctx.drawImage(discGray, 0, 0);
 
-    discBlocks = makeBlocks(size, size, DISC_BLOCK_COLS);
+    // 圆盘也用同样的粒度（按面积折算），保证内外一致
+    const discArea = size * size;
+    const bgArea = Math.max(1, bgW * bgH);
+    const discUnits = Math.max(256, Math.round(REVEAL_UNITS * (discArea / bgArea)));
+    discBlocks = makeBlocks(size, size, discUnits);
+    sortBlocks(discBlocks);
+  }
+
+  /** 按阈值升序排序，配合游标实现 O(1) 增量点亮 */
+  function sortBlocks(blocks) {
+    blocks.sort((a, b) => a.threshold - b.threshold);
+    for (const b of blocks) b.revealed = false;
   }
 
   // -------------------------------------------------------------------------
@@ -258,25 +296,32 @@ const Background = (function () {
 
   /**
    * 把「已超过阈值」的方块从灰度换成彩色。
-   * 只处理新点亮的块，每帧开销很小。
+   *
+   * 性能关键：方块已经按 threshold 升序排好，所以用一个游标
+   * 从上次停下的位置往后推即可，不需要每次遍历全部 10100 块。
+   *
+   * 注意：这里【不能】用一个全局的 lastApplied 做提前返回。
+   * 因为背景和圆盘是两次独立调用（drawBackdrop / drawDiscArt），
+   * 如果背景先跑完把 lastApplied 设成当前进度，圆盘那次就会被直接跳过，
+   * 表现为「圆盘永远不点亮」。
+   * 所以两个图层各自维护自己的 lastApplied。
    */
   function applyReveal() {
-    if (Math.abs(progress - lastApplied) < 0.0005) return;
-    lastApplied = progress;
-
-    if (bgCanvas && bgColor) {
+    if (bgCanvas && bgColor && bgBlocks.length && Math.abs(progress - bgLastApplied) >= 0.00005) {
+      bgLastApplied = progress;
       const ctx = bgCanvas.getContext('2d');
-      for (const b of bgBlocks) {
-        if (b.revealed || progress < b.threshold) continue;
+      while (bgCursor < bgBlocks.length && bgBlocks[bgCursor].threshold <= progress) {
+        const b = bgBlocks[bgCursor++];
         b.revealed = true;
         ctx.drawImage(bgColor, b.x, b.y, b.w, b.h, b.x, b.y, b.w, b.h);
       }
     }
 
-    if (discCanvas && discColor) {
+    if (discCanvas && discColor && discBlocks.length && Math.abs(progress - discLastApplied) >= 0.00005) {
+      discLastApplied = progress;
       const ctx = discCanvas.getContext('2d');
-      for (const b of discBlocks) {
-        if (b.revealed || progress < b.threshold) continue;
+      while (discCursor < discBlocks.length && discBlocks[discCursor].threshold <= progress) {
+        const b = discBlocks[discCursor++];
         b.revealed = true;
         ctx.drawImage(discColor, b.x, b.y, b.w, b.h, b.x, b.y, b.w, b.h);
       }
@@ -339,5 +384,17 @@ const Background = (function () {
   return {
     load, setProgress, setDim, drawBackdrop, drawDiscArt,
     ready, hasArt, getProgress, invalidate,
+    /** 调试用：查看当前点亮状态（不参与游戏逻辑） */
+    stats() {
+      return {
+        progress: progress,
+        bgTotal: bgBlocks.length,
+        bgRevealed: bgCursor,
+        discTotal: discBlocks.length,
+        discRevealed: discCursor,
+        bgBlockSize: bgBlocks.length ? +bgBlocks[0].w.toFixed(1) : 0,
+        discBlockSize: discBlocks.length ? +discBlocks[0].w.toFixed(1) : 0,
+      };
+    },
   };
 })();
