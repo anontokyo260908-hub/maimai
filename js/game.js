@@ -48,10 +48,24 @@ let chartNotes = [];                // 整首谱面（从 simai 解析而来，�
 let spawnCursor = 0;                // 下一个要生成的谱面下标
 
 // 谱面来源（可在设置里换）
+// jacket：这首歌的曲绘路径。放一张图片到 assets/jackets/ 下，改这里即可。
+//         没有图片时会自动用程序生成的占位背景，不影响游玩。
 const CHART_SOURCES = [
-  { url: 'assets/charts/10315_深海少女DX/maidata.txt', level: 3, name: '深海少女 DX · lv6.5' },
-  { url: 'assets/charts/10315_深海少女DX/maidata.txt', level: 4, name: '深海少女 DX · lv9.5' },
-  { url: 'assets/charts/10106_BADENDNIGHT_DX/maidata.txt', level: 3, name: 'BAD∞END∞NIGHT · lv7.8' },
+  {
+    url: 'assets/charts/10315_深海少女DX/maidata.txt', level: 3,
+    name: '深海少女 DX · lv6.5',
+    jacket: 'assets/jackets/shenhai.jpg',
+  },
+  {
+    url: 'assets/charts/10315_深海少女DX/maidata.txt', level: 4,
+    name: '深海少女 DX · lv9.5',
+    jacket: 'assets/jackets/shenhai.jpg',
+  },
+  {
+    url: 'assets/charts/10106_BADENDNIGHT_DX/maidata.txt', level: 3,
+    name: 'BAD∞END∞NIGHT · lv7.8',
+    jacket: 'assets/jackets/badend.jpg',
+  },
 ];
 const SETTINGS_DEFAULT_CHART = 0;   // 默认用第一个
 
@@ -75,6 +89,31 @@ const LEAD_IN_MS = 3000;
 
 const BASE_NOTE_TRAVEL = 2000;      // 流速 5 时 tap/hold 从圆心到判定圈的毫秒数
 const BASE_STAR_TRAVEL = 1500;      // 流速 5 时 slide 滑过一段的毫秒数
+
+// ---------------------------------------------------------------------------
+// 完成度（达成率）—— 参考 maimai DX，上限 101%
+// ---------------------------------------------------------------------------
+// 每个音符按判定给分，累加后除以「满分」，再乘 1.01。
+//   PERFECT 100%、GREAT 70%、GOOD 40%、MISS 0%
+// 这样全 PERFECT 就是 101.0000%，和原版一致。
+const ACHIEVE_WEIGHT = { perfect: 1.0, great: 0.7, good: 0.4, miss: 0 };
+const ACHIEVE_MAX = 1.01;
+
+/** 当前完成度，0 ~ 1.01 */
+function achievement() {
+  if (!chartNotes.length) return 0;
+  let sum = 0;
+  sum += judgeCounts.perfect * ACHIEVE_WEIGHT.perfect;
+  sum += judgeCounts.great * ACHIEVE_WEIGHT.great;
+  sum += judgeCounts.good * ACHIEVE_WEIGHT.good;
+  // miss 权重是 0，不用加
+  return (sum / chartNotes.length) * ACHIEVE_MAX;
+}
+
+/** 完成度百分比文字，例如 "87.34%" */
+function achievementText() {
+  return (achievement() * 100).toFixed(2) + '%';
+}
 
 let judgeCounts = { perfect: 0, great: 0, good: 0, miss: 0 }; // 各判定计数
 let particles = [];                 // 命中星星散落粒子
@@ -801,7 +840,19 @@ function drawFrame() {
     return;
   }
 
-  // 摄像头背景（镜像铺满），透明度由设置控制
+  // ---- 背景 ----
+  // 曲绘驱动：全屏是毛玻璃+压暗的曲绘，圆盘内屏是清晰曲绘。
+  // 两层都会随完成度从黑白被逐块点亮成彩色。
+  // 没有曲绘时 Background 会自动画占位背景。
+  const prog = achievement();
+  if (typeof Background !== 'undefined') {
+    Background.setProgress(prog);
+    Background.drawBackdrop(width, height);
+  } else {
+    drawFallbackBg();
+  }
+
+  // 摄像头画面（可选，默认关闭；设置里可调透明度叠加在曲绘之上）
   drawCamera();
 
   if (paused) {
@@ -870,14 +921,21 @@ function yellow75() {
 // 绘制：中心圆盘
 // ---------------------------------------------------------------------------
 function drawDisc() {
+  // 1) 圆盘内屏：曲绘清晰版（带随完成度点亮的黑白→彩色效果）
+  if (typeof Background !== 'undefined' && Background.hasArt()) {
+    Background.drawDiscArt(centerX, centerY, discRadius);
+  }
+
   push();
   translate(centerX, centerY);
 
+  // 2) 圆盘描边
   noFill();
   stroke(0, 212, 255, 255); // --cyan
   strokeWeight(2);
   circle(0, 0, discRadius * 2);
 
+  // 3) 内圈装饰线
   noFill();
   stroke(0, 212, 255, 70);
   strokeWeight(1.5);
@@ -886,8 +944,23 @@ function drawDisc() {
   pop();
 }
 
+/** 没有 Background 模块时的兜底背景 */
+function drawFallbackBg() {
+  push();
+  noStroke();
+  for (let i = 0; i < height; i += 4) {
+    const t = i / height;
+    const c = lerpColor(color(18, 20, 38), color(8, 8, 16), t);
+    fill(c);
+    rect(0, i, width, 4);
+  }
+  pop();
+}
+
 /**
- * 把摄像头画面镜像后铺满整个画布，作为游戏背景。
+ * 把摄像头画面镜像后铺满整个画布。
+ * 现在是【可选的叠加层】：默认透明度 0（关闭），
+ * 因为背景已经改成曲绘了。想要摄像头叠加就在设置里调高。
  */
 function drawCamera() {
   if (!video || !video.elt || video.elt.readyState < 2) return;
@@ -1032,6 +1105,16 @@ async function loadChart(index) {
       const kinds = {};
       for (const w of parsed.warnings) kinds[w.kind] = (kinds[w.kind] || 0) + 1;
       console.warn('[谱面] 部分记号被跳过：', kinds);
+    }
+
+    // 换曲绘（没有图片也没关系，Background 会自动退回占位背景）
+    if (typeof Background !== 'undefined') {
+      Background.load(src.jacket).then((okImg) => {
+        if (!okImg) {
+          console.log('[背景] 未找到曲绘 ' + src.jacket + '，使用占位背景。' +
+            '把图片放到该路径即可自动启用。');
+        }
+      });
     }
 
     chartLoading = false;
@@ -2095,6 +2178,21 @@ function updateJudgeHud() {
     const el = document.getElementById(id);
     if (el) el.textContent = map[id];
   }
+  // 判定变了，完成度也跟着变
+  updateAchieveHud();
+}
+
+/** 更新右上角完成度显示 */
+function updateAchieveHud() {
+  const num = document.getElementById('achieve-num');
+  const fill = document.getElementById('achieve-fill');
+  const a = achievement();
+
+  if (num) num.textContent = (a * 100).toFixed(2);
+  if (fill) {
+    // 进度条按 0~101% 映射，100% 时基本铺满
+    fill.style.width = Math.min(100, (a / ACHIEVE_MAX) * 100).toFixed(1) + '%';
+  }
 }
 
 /**
@@ -2118,9 +2216,21 @@ function endGame() {
   // 总音符数取谱面长度，而不是「已判定数」——后者在提前结束时会对不上
   const judged = judgeCounts.perfect + judgeCounts.great + judgeCounts.good + judgeCounts.miss;
   const total = chartNotes.length;
+  const ach = achievement() * 100;
   const body = document.getElementById('result-body');
   if (body) {
+    // 达成率评级（参考 maimai 的习惯，S 以上给个颜色暗示）
+    let rank = 'D';
+    if (ach >= 100) rank = 'SSS';
+    else if (ach >= 97) rank = 'SS';
+    else if (ach >= 95) rank = 'S';
+    else if (ach >= 90) rank = 'A';
+    else if (ach >= 80) rank = 'B';
+    else if (ach >= 70) rank = 'C';
+
     body.innerHTML = `
+      <p class="result-achieve">${ach.toFixed(4)}<span class="result-unit">%</span>
+        <span class="result-rank">${rank}</span></p>
       <p>分数：${score}</p>
       <p>最大连击：${maxCombo}</p>
       <p>PERFECT：${judgeCounts.perfect}</p>
@@ -2268,8 +2378,15 @@ function startGame() {
   emptyEffects = [];
 
   updateScore();
-  updateJudgeHud();
+  updateJudgeHud();   // 内部会连带刷新完成度显示
   updateCombo();
+
+  // 完成度归零：背景重新变回全黑白
+  if (typeof Background !== 'undefined') {
+    Background.setProgress(0);
+    Background.invalidate();
+  }
+  updateAchieveHud();
 
   // 谱面：已经在页面启动时异步载入（见 bootstrapChart）
   // 这里不再重新生成，直接用载入好的 chartNotes，保证时间轴稳定

@@ -515,6 +515,59 @@ input[type="range"]::-moz-range-thumb {
   min-height: 16px;
 }
 
+/* --------------------------------------------------------------------------
+   完成度显示（右上角，参考 maimai DX 的 101% 上限）
+   -------------------------------------------------------------------------- */
+#achieve-box {
+  position: fixed;
+  top: 24px;
+  right: 24px;
+  z-index: 5;
+  padding: 10px 18px 12px;
+  border-radius: 12px;
+  background: var(--hud-bg);
+  border: 1px solid var(--divider);
+  backdrop-filter: blur(6px);
+  text-align: right;
+  pointer-events: none;
+  min-width: 132px;
+}
+
+#achieve-num {
+  color: var(--hold);
+  font-size: 30px;
+  font-weight: 800;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 0 16px rgba(255, 213, 74, 0.5);
+}
+
+#achieve-unit {
+  color: var(--hold);
+  font-size: 15px;
+  font-weight: 700;
+  margin-left: 2px;
+  opacity: 0.8;
+}
+
+/* 进度条 */
+#achieve-bar {
+  margin-top: 7px;
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+#achieve-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 2px;
+  background: linear-gradient(90deg, var(--cyan), var(--hold));
+  box-shadow: 0 0 10px rgba(255, 213, 74, 0.6);
+  transition: width 0.18s ease-out;
+}
+
 #btn-auto-align:hover:not(:disabled) {
   transform: scale(1.02);
   filter: brightness(1.25);
@@ -744,6 +797,37 @@ input[type="range"]::-moz-range-thumb {
   line-height: 1.9;
   flex-direction: column;
   gap: 8px;
+}
+
+/* 结算页的达成率大字 */
+#result .result-achieve {
+  color: var(--hold);
+  font-size: 46px;
+  font-weight: 800;
+  letter-spacing: 1px;
+  line-height: 1.1;
+  margin-bottom: 14px;
+  text-shadow: 0 0 24px rgba(255, 213, 74, 0.5);
+  font-variant-numeric: tabular-nums;
+}
+
+#result .result-unit {
+  font-size: 20px;
+  margin-left: 2px;
+  opacity: 0.8;
+}
+
+#result .result-rank {
+  display: inline-block;
+  margin-left: 14px;
+  padding: 2px 14px;
+  border-radius: 8px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 22px;
+  font-weight: 800;
+  vertical-align: middle;
+  box-shadow: 0 0 18px var(--accent-soft);
 }
 
 /* --------------------------------------------------------------------------
