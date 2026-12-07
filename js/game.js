@@ -896,11 +896,18 @@ function drawFrame() {
   drawDisc();
   drawJudgePoints();
 
+  // 教程讲解阶段：在圆盘上演示一个假音符，让玩家先看懂再动手
+  if (isTutorialMode() && typeof Tutorial !== 'undefined' && Tutorial.drawDemo) {
+    Tutorial.drawDemo();
+  }
+
   updateNotes(now);
   drawNotes(now);
   drawMissEffects();
   drawEmptyEffects();
   drawParticles();
+  // 打击特效画在音符之上，确保命中反馈不会被音符盖住
+  if (typeof HitFX !== 'undefined') HitFX.draw();
 
   // 手势：更新 → 悬停特效 → 命中检测
   updateHands();
@@ -1412,21 +1419,40 @@ function drawTouchNote(n, now) {
  */
 function drawHoldNote(n, now) {
   const travel = noteTravel(n);
+  // 长条长度 = 持续时间对应的像素长度
   const lengthPx = (n.holdDuration || 0) / travel * judgeRadius;
 
-  // 头部最多走到判定圈外一点就停住，避免长按期间一直往外飞
-  const headR = min(noteProgress(n, now), 1.15) * judgeRadius;
-  const tailR = max(0, headR - lengthPx);
+  const p = noteProgress(n, now);
+
+  // ---- 头部位置 ----
+  // 按住时：头部【继续向外飞】，整条带子像流水一样往外走，
+  //         尾部最后才越过判定线（now = holdEndTime 时 headR = (1+dur/travel)R，
+  //         tailR 恰好 = judgeRadius）。这是 maimai 街机 HOLD 的标准表现。
+  // 没按住：只允许冲出判定圈一点就停，并淡出，避免飞得满屏都是。
+  let headR;
+  let alphaMul = 1;
+  if (n.holding) {
+    headR = p * judgeRadius;
+  } else {
+    headR = min(p, 1.15) * judgeRadius;
+    if (p > 1) alphaMul = constrain(1 - (p - 1) / 0.5, 0.15, 1);
+  }
+
+  const tailR = headR - lengthPx;
+  const drawTailR = max(0, tailR);
 
   const head = polarPosition(n.angle, headR);
-  const tail = polarPosition(n.angle, tailR);
+  const tail = polarPosition(n.angle, drawTailR);
 
   push();
 
-  const barCol = color(n.grayed ? HOLD_GRAY : HOLD_COLOR);
-  barCol.setAlpha(191);
-  const ringCol = color(n.grayed ? HOLD_GRAY : HOLD_COLOR);
+  const baseColor = n.grayed ? HOLD_GRAY : HOLD_COLOR;
+  const barCol = color(baseColor);
+  barCol.setAlpha(191 * alphaMul);
+  const ringCol = color(baseColor);
+  ringCol.setAlpha(255 * alphaMul);
 
+  // 长条本体。尾部超出圆盘时自然缩短（drawTailR 已截断到 0）
   strokeCap(ROUND);
   stroke(barCol);
   strokeWeight(24);
@@ -1436,7 +1462,19 @@ function drawHoldNote(n, now) {
   stroke(ringCol);
   strokeWeight(6);
   circle(head.x, head.y, 34);
-  if (tailR > 0) circle(tail.x, tail.y, 34);
+  if (drawTailR > 0) circle(tail.x, tail.y, 34);
+
+  // ---- 按住中的脉冲光 ----
+  // 让玩家确认「正在判定中」，也给长条一点生命感
+  if (n.holding) {
+    const pulse = 0.5 + 0.5 * sin(millis() / 90);
+    const glow = color(HOLD_COLOR);
+    glow.setAlpha(60 + 90 * pulse);
+    noFill();
+    stroke(glow);
+    strokeWeight(3);
+    circle(head.x, head.y, 34 + 18 * pulse);
+  }
 
   pop();
 }
@@ -2131,7 +2169,12 @@ function applyJudge(note, type, now) {
   playComboSound(combo);
 
   const pos = notePosition(note, now === undefined ? chartTimeMs() : now);
-  spawnHitEffect(pos.x, pos.y, JUDGE_COLORS[type]);
+  // 新特效系统：按判定等级给出不同强度的打击表现
+  if (typeof HitFX !== 'undefined') {
+    HitFX.spawn(pos.x, pos.y, type);
+  } else {
+    spawnHitEffect(pos.x, pos.y, JUDGE_COLORS[type]);
+  }
 
   const idx = notes.indexOf(note);
   if (idx !== -1) notes.splice(idx, 1);
@@ -2466,6 +2509,7 @@ function startTutorial() {
   particles = [];
   missEffects = [];
   emptyEffects = [];
+  if (typeof HitFX !== 'undefined') HitFX.clear();
   notes = [];
 
   updateScore();
@@ -2507,6 +2551,7 @@ function startGame() {
   particles = [];
   missEffects = [];
   emptyEffects = [];
+  if (typeof HitFX !== 'undefined') HitFX.clear();
 
   updateScore();
   updateJudgeHud();   // 内部会连带刷新完成度显示

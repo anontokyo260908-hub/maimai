@@ -218,6 +218,8 @@ const Tutorial = (function () {
     tipIndex = -1;
     lastCountdownNum = -1;
     resultShown = false;
+    lastDemoHitCycle = -1;
+    if (typeof HitFX !== 'undefined') HitFX.clear();
 
     // 时间基准交给 game.js：rawTimeMs() 在教程模式下返回 millis() - tutorialStartWall
     tutorialStartWall = millis();
@@ -367,6 +369,200 @@ const Tutorial = (function () {
   }
 
   // -------------------------------------------------------------------------
+  // 演示动画（讲解阶段用）
+  // -------------------------------------------------------------------------
+  /**
+   * 在圆盘上循环演示本课的音符，让玩家「先看一遍」再动手。
+   *
+   * 做法：用一个独立的演示时钟 demoClock（从讲解开始算），
+   * 每 DEMO_CYCLE 毫秒跑一个完整演示：
+   *   0%  音符从圆心出现
+   *   0~65% 向外飞向判定点
+   *   65%  正好压在判定线上 → 触发一次打击特效（演示「该在这里打」）
+   *   65~100% 越过判定线继续飞出并淡出
+   *
+   * 注意：演示只画，不参与判定，所以不会误判。
+   */
+  const DEMO_CYCLE = 2200;      // 一次演示循环时长
+  const DEMO_HIT_AT = 0.65;     // 在循环的哪个比例「命中」
+
+  function drawDemo() {
+    if (!active || resultShown) return;
+
+    const elapsed = chartTimeMs();
+    // 只在讲解阶段演示
+    if (elapsed >= introMs) return;
+
+    const lesson = LESSONS[lessonIndex];
+
+    // skip 类：演示全部音符类型？这里只演示本课的主音符
+    const kind = lesson.id;
+    const phase = (elapsed % DEMO_CYCLE) / DEMO_CYCLE;
+
+    // 判定点选正上方（angle 0），位置醒目
+    const angleIdx = 0;
+    const ang = angleIdx * TWO_PI / 8 - PI / 2 + ROTATION_OFFSET;
+    const dx = cos(ang);
+    const dy = sin(ang);
+
+    const baseX = centerX;
+    const baseY = centerY;
+
+    push();
+
+    if (kind === 'touch') {
+      // 触摸：内屏固定点，做「呼吸 + 闭合」提示
+      const r = judgeRadius * TOUCH_RADIUS_RATIO;
+      const px = baseX + dx * r;
+      const py = baseY + dy * r;
+      const pulse = 0.5 + 0.5 * sin(elapsed / 180);
+      const size = 44 + 10 * pulse;
+
+      noFill();
+      stroke(0, 212, 255, 200);
+      strokeWeight(3);
+      rectMode(CENTER);
+      rect(px, py, size, size, 8);
+
+      // 命中瞬间的扩散方框
+      if (Math.abs(phase - DEMO_HIT_AT) < 0.08) {
+        const t = (phase - (DEMO_HIT_AT - 0.08)) / 0.16;
+        stroke(0, 212, 255, 180 * (1 - t));
+        strokeWeight(4);
+        rect(px, py, size + 60 * t, size + 60 * t, 10);
+      }
+      rectMode(CORNER);
+      pop();
+      return;
+    }
+
+    if (kind === 'slide') {
+      // 滑动：星星沿弧线从 0 走到 2
+      const p = constrain(phase / DEMO_HIT_AT, 0, 1);
+      const fromI = 0;
+      const toI = 2;
+      const idx = fromI + (toI - fromI) * p;
+      const a2 = idx * TWO_PI / 8 - PI / 2 + ROTATION_OFFSET;
+      const sx = baseX + cos(a2) * judgeRadius;
+      const sy = baseY + sin(a2) * judgeRadius;
+
+      // 轨道弧
+      noFill();
+      stroke(255, 213, 74, 80);
+      strokeWeight(4);
+      for (let k = 0; k < 24; k++) {
+        const t0 = k / 24;
+        const t1 = (k + 1) / 24;
+        const i0 = fromI + (toI - fromI) * t0;
+        const i1 = fromI + (toI - fromI) * t1;
+        const ra = i0 * TWO_PI / 8 - PI / 2 + ROTATION_OFFSET;
+        const rb = i1 * TWO_PI / 8 - PI / 2 + ROTATION_OFFSET;
+        line(baseX + cos(ra) * judgeRadius, baseY + sin(ra) * judgeRadius,
+             baseX + cos(rb) * judgeRadius, baseY + sin(rb) * judgeRadius);
+      }
+
+      // 星星
+      drawStar(sx, sy, 22, 9);
+      maybeDemoHit(phase, sx, sy);
+      pop();
+      return;
+    }
+
+    if (kind === 'hold') {
+      // 长按：演示「按住后整条带子继续外走」
+      const travel = 2000;
+      const durMs = 500;                       // 演示用的持续时长
+      const lenPx = durMs / travel * judgeRadius;
+
+      // phase 0~1 映射到「头部从 0 走到 1+dur/travel」
+      const total = 1 + durMs / travel;
+      const headP = phase * total;
+      const headR = headP * judgeRadius;
+      const tailR = max(0, headR - lenPx);
+
+      const head = polarPosition(angleIdx, headR);
+      const tail = polarPosition(angleIdx, tailR);
+
+      // 按住期间（过了命中点）：显示脉冲
+      const holdingPhase = phase > DEMO_HIT_AT;
+
+      strokeCap(ROUND);
+      stroke(color(255, 213, 74, holdingPhase ? 230 : 170));
+      strokeWeight(24);
+      line(tail.x, tail.y, head.x, head.y);
+
+      noFill();
+      stroke(255, 213, 74);
+      strokeWeight(6);
+      circle(head.x, head.y, 34);
+
+      if (holdingPhase) {
+        const pulse = 0.5 + 0.5 * sin(elapsed / 90);
+        noFill();
+        stroke(255, 213, 74, 60 + 90 * pulse);
+        strokeWeight(3);
+        circle(head.x, head.y, 34 + 18 * pulse);
+      }
+
+      maybeDemoHit(phase, head.x, head.y);
+      pop();
+      return;
+    }
+
+    // 默认：TAP 演示（含双压）
+    const isDouble = kind === 'double';
+    const p = constrain(phase / DEMO_HIT_AT, 0, 1.2);
+
+    // 主音符
+    const r1 = p * judgeRadius;
+    const x1 = baseX + dx * r1;
+    const y1 = baseY + dy * r1;
+
+    const col = isDouble ? HOLD_COLOR : TAP_COLOR;
+    noFill();
+    stroke(color(col));
+    strokeWeight(isDouble ? 7 : 6);
+    circle(x1, y1, isDouble ? 38 : 34);
+
+    if (isDouble) {
+      // 双压：对面再演示一个
+      const ang2 = 4 * TWO_PI / 8 - PI / 2 + ROTATION_OFFSET;
+      const x2 = baseX + cos(ang2) * r1;
+      const y2 = baseY + sin(ang2) * r1;
+      circle(x2, y2, 38);
+
+      // 连线
+      if (p > 0.2 && p < 1.15) {
+        stroke(color(255, 213, 74, 120));
+        strokeWeight(2);
+        line(x1, y1, x2, y2);
+      }
+      maybeDemoHit(phase, x1, y1);
+    } else {
+      maybeDemoHit(phase, x1, y1);
+    }
+
+    pop();
+  }
+
+  /** 演示到「命中点」时放一次特效 + 音效 */
+  let lastDemoHitCycle = -1;
+  function maybeDemoHit(phase, x, y) {
+    if (phase < DEMO_HIT_AT) return;
+    // 用「第几个循环」去重，保证每个循环只触发一次
+    const cycle = Math.floor(chartTimeMs() / DEMO_CYCLE);
+    if (cycle === lastDemoHitCycle) return;
+    lastDemoHitCycle = cycle;
+
+    if (typeof HitFX !== 'undefined') {
+      HitFX.spawn(x, y, 'perfect');
+    }
+    if (typeof blip === 'function') {
+      blip(1046, 0.10, 0.22, 'sine', { slideTo: 1318 });
+    }
+  }
+
+  // -------------------------------------------------------------------------
   // HUD
   // -------------------------------------------------------------------------
   function el(id) { return document.getElementById(id); }
@@ -506,7 +702,7 @@ const Tutorial = (function () {
 
   return {
     start, exit, retry, next,
-    update, onNoteJudged,
+    update, onNoteJudged, drawDemo,
     isActive: () => active,
     isFinished: () => finished,
     currentLesson: () => LESSONS[lessonIndex],
