@@ -25,8 +25,21 @@ const Background = (function () {
   const BLOCK_COLS = 26;        // 背景方块列数（越大越细腻，开销越高）
   const DISC_BLOCK_COLS = 12;   // 圆盘内屏方块列数
   const BLUR_PX = 24;           // 背景模糊半径
-  const BG_DARKEN = 0.40;       // 背景压暗（越小越暗）
+  let bgDarken = 0.40;          // 背景压暗（可由设置调整）
   const DISC_DARKEN = 0.20;     // 圆盘内屏压暗（轻微，保证音符可读）
+
+  /** 设置背景亮度（0.1~1.0），会触发重建 */
+  function setDim(v) {
+    const nv = Math.max(0.1, Math.min(1.0, v));
+    if (Math.abs(nv - bgDarken) < 0.001) return;
+    bgDarken = nv;
+    // 灰度版和彩色版都要按新亮度重画
+    bgGray = bgColor = null;
+    bgCanvas = null;
+    bgW = bgH = 0;
+    bgBlocks = [];
+    lastApplied = -1;
+  }
 
   // ---- 状态 ----
   let img = null;               // HTMLImageElement
@@ -53,31 +66,66 @@ const Background = (function () {
   // -------------------------------------------------------------------------
   // 加载
   // -------------------------------------------------------------------------
-  function load(url) {
+  /**
+   * 依次尝试多种扩展名。
+   *
+   * 为什么这么做：用户放的曲绘可能是 .png / .jpg / .jpeg / .webp 中的任意一种，
+   * 但代码里只能写一个路径。与其让用户改代码，不如自动试一遍。
+   * 比如配的是 "assets/jackets/shenhai"（无扩展名），
+   * 就会依次试 shenhai.png、shenhai.jpg、shenhai.jpeg、shenhai.webp。
+   */
+  const EXT_CANDIDATES = ['.png', '.jpg', '.jpeg', '.webp'];
+
+  function tryLoadOne(url) {
+    return new Promise((resolve) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => resolve(null);
+      el.src = url;
+    });
+  }
+
+  /**
+   * 加载曲绘。
+   *
+   * 会自动尝试多种扩展名（.png / .jpg / .jpeg / .webp），
+   * 所以 CHART_SOURCES 里写 "assets/jackets/shenhai"（不带扩展名）即可，
+   * 你放 shenhai.png 还是 shenhai.jpg 都能认出来。
+   */
+  async function load(url) {
     if (!url) return Promise.resolve(false);
     if (url === currentUrl && imgReady) return Promise.resolve(true);
 
     currentUrl = url;
     imgReady = false;
 
-    return new Promise((resolve) => {
-      const el = new Image();
-      el.onload = () => {
+    const base = url.replace(/\.(png|jpe?g|webp|gif|bmp)$/i, '');
+    const tried = [];
+    for (const ext of EXT_CANDIDATES) {
+      const candidate = base + ext;
+      if (tried.includes(candidate)) continue;
+      tried.push(candidate);
+      const el = await tryLoadOne(candidate);
+      if (el && el.naturalWidth > 0) {
         img = el;
         imgReady = true;
+        currentUrl = candidate;
         resetBuffers();
-        console.log('[背景] 曲绘加载成功：', url,
+        console.log('[背景] 曲绘加载成功：', candidate,
           el.naturalWidth + 'x' + el.naturalHeight);
-        resolve(true);
-      };
-      el.onerror = () => {
-        img = null;
-        imgReady = false;
-        console.warn('[背景] 曲绘加载失败（改用占位背景）：', url);
-        resolve(false);
-      };
-      el.src = url;
-    });
+        if (el.naturalWidth < 512) {
+          console.warn('[背景] 曲绘分辨率偏低（' + el.naturalWidth + 'px），' +
+            '全屏铺开会模糊，建议换 1024px 以上的图。');
+        }
+        return true;
+      }
+    }
+
+    img = null;
+    imgReady = false;
+    // 用 log 而不是 warn：缺图是正常情况（比如只给一首歌配了曲绘），不该刷红
+    console.log('[背景] 未找到曲绘，使用占位背景。试过：', tried.join(', '));
+    return false;
   }
 
   /** 丢弃所有缓冲（换图 / 尺寸变化时调用） */
@@ -153,14 +201,14 @@ const Background = (function () {
     // 灰度版：灰度 + 模糊 + 压暗
     bgGray = makeCanvas(w, h);
     let ctx = bgGray.getContext('2d');
-    ctx.filter = `grayscale(1) blur(${BLUR_PX}px) brightness(${BG_DARKEN})`;
+    ctx.filter = `grayscale(1) blur(${BLUR_PX}px) brightness(${bgDarken})`;
     drawCover(ctx, img, w, h);
     ctx.filter = 'none';
 
     // 彩色版：模糊 + 压暗
     bgColor = makeCanvas(w, h);
     ctx = bgColor.getContext('2d');
-    ctx.filter = `blur(${BLUR_PX}px) brightness(${BG_DARKEN})`;
+    ctx.filter = `blur(${BLUR_PX}px) brightness(${bgDarken})`;
     drawCover(ctx, img, w, h);
     ctx.filter = 'none';
 
@@ -289,7 +337,7 @@ const Background = (function () {
   }
 
   return {
-    load, setProgress, drawBackdrop, drawDiscArt,
+    load, setProgress, setDim, drawBackdrop, drawDiscArt,
     ready, hasArt, getProgress, invalidate,
   };
 })();

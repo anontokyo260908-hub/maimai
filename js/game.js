@@ -54,17 +54,17 @@ const CHART_SOURCES = [
   {
     url: 'assets/charts/10315_深海少女DX/maidata.txt', level: 3,
     name: '深海少女 DX · lv6.5',
-    jacket: 'assets/jackets/shenhai.jpg',
+    jacket: 'assets/jackets/shenhai',
   },
   {
     url: 'assets/charts/10315_深海少女DX/maidata.txt', level: 4,
     name: '深海少女 DX · lv9.5',
-    jacket: 'assets/jackets/shenhai.jpg',
+    jacket: 'assets/jackets/shenhai',
   },
   {
     url: 'assets/charts/10106_BADENDNIGHT_DX/maidata.txt', level: 3,
     name: 'BAD∞END∞NIGHT · lv7.8',
-    jacket: 'assets/jackets/badend.jpg',
+    jacket: 'assets/jackets/badend',
   },
 ];
 const SETTINGS_DEFAULT_CHART = 0;   // 默认用第一个
@@ -237,7 +237,7 @@ const settings = {
   speed: 5,           // 流速 1~10（越大音符飞得越快）
   judgeOffset: 0,     // 判定偏移(ms)：正值 = 判定提前，负值 = 判定延后
   chartOffsetMs: 0,   // 谱面起始偏移(ms)：谱面第 0 拍 = 歌曲第几毫秒
-  cameraAlpha: 255,   // 摄像头背景透明度 0~255
+  bgDim: 0.40,        // 背景曲绘亮度 0.1~1.0（越小越暗，音符越醒目）
   chartIndex: SETTINGS_DEFAULT_CHART, // 使用哪个谱面
   musicVolume: 0.7,   // 音乐音量 0~1
   sfxVolume: 0.85,    // 音效音量 0~1
@@ -250,7 +250,7 @@ function loadSettings() {
     // 兼容旧字段名 offset
     const jo = typeof saved.judgeOffset === 'number' ? saved.judgeOffset : saved.offset;
     if (typeof jo === 'number') settings.judgeOffset = constrain(jo, -300, 300);
-    if (typeof saved.cameraAlpha === 'number') settings.cameraAlpha = constrain(saved.cameraAlpha, 0, 255);
+    if (typeof saved.bgDim === 'number') settings.bgDim = constrain(saved.bgDim, 0.1, 1.0);
     if (typeof saved.chartIndex === 'number') {
       settings.chartIndex = constrain(saved.chartIndex, 0, CHART_SOURCES.length - 1);
     }
@@ -605,6 +605,10 @@ function setup() {
   safeStep('创建画布', () => createCanvas(windowWidth, windowHeight).parent('game'));
   safeStep('读取设置', loadSettings);
   safeStep('绑定设置面板', bindSettingsUI);
+  // 把保存的背景亮度应用到曲绘
+  safeStep('应用背景亮度', () => {
+    if (typeof Background !== 'undefined') Background.setDim(settings.bgDim);
+  });
   safeStep('环境检查', checkRuntimeEnv);
   safeStep('加载音乐', loadSong);
   safeStep('加载谱面', () => { bootstrapChart(); });
@@ -852,8 +856,9 @@ function drawFrame() {
     drawFallbackBg();
   }
 
-  // 摄像头画面（可选，默认关闭；设置里可调透明度叠加在曲绘之上）
-  drawCamera();
+  // 注意：这里【不再绘制摄像头画面】。
+  // 摄像头仍然用于手势识别（updateHands 需要视频帧），
+  // 但画面绝不显示出来——背景只保留曲绘。
 
   if (paused) {
     drawDisc();
@@ -957,21 +962,10 @@ function drawFallbackBg() {
   pop();
 }
 
-/**
- * 把摄像头画面镜像后铺满整个画布。
- * 现在是【可选的叠加层】：默认透明度 0（关闭），
- * 因为背景已经改成曲绘了。想要摄像头叠加就在设置里调高。
- */
-function drawCamera() {
-  if (!video || !video.elt || video.elt.readyState < 2) return;
-  if (settings.cameraAlpha <= 0) return;
-  push();
-  translate(width, 0);
-  scale(-1, 1);            // 镜像，让动作方向跟画面一致
-  tint(255, settings.cameraAlpha);
-  image(video, 0, 0, width, height);
-  pop();
-}
+// 说明：摄像头画面不再绘制。
+// 摄像头仍然会被打开（手势识别需要视频帧），但它只作为识别输入，
+// 绝不显示在画面上。背景完全由曲绘负责。
+// 如果以后想加「画中画小窗」之类的调试视图，可以在这里单独实现。
 
 // ---------------------------------------------------------------------------
 // 绘制：外围 8 个判定点
@@ -2565,8 +2559,6 @@ function bindSettingsUI() {
   const speedValue = document.getElementById('speed-value');
   const judgeSlider = document.getElementById('judge-offset-slider');
   const judgeValue = document.getElementById('judge-offset-value');
-  const camSlider = document.getElementById('camera-slider');
-  const camValue = document.getElementById('camera-value');
 
   // ---- 流速 ----
   if (speedSlider) {
@@ -2591,13 +2583,16 @@ function bindSettingsUI() {
     });
   }
 
-  // ---- 摄像头透明度 ----
-  if (camSlider) {
-    camSlider.value = settings.cameraAlpha;
-    if (camValue) camValue.textContent = Math.round(settings.cameraAlpha / 255 * 100) + '%';
-    camSlider.addEventListener('input', () => {
-      settings.cameraAlpha = Number(camSlider.value);
-      if (camValue) camValue.textContent = Math.round(settings.cameraAlpha / 255 * 100) + '%';
+  // ---- 背景亮度 ----
+  const dimSlider = document.getElementById('bg-dim-slider');
+  const dimValue = document.getElementById('bg-dim-value');
+  if (dimSlider) {
+    dimSlider.value = Math.round(settings.bgDim * 100);
+    if (dimValue) dimValue.textContent = Math.round(settings.bgDim * 100) + '%';
+    dimSlider.addEventListener('input', () => {
+      settings.bgDim = Number(dimSlider.value) / 100;
+      if (dimValue) dimValue.textContent = dimSlider.value + '%';
+      if (typeof Background !== 'undefined') Background.setDim(settings.bgDim);
       saveSettings();
     });
   }

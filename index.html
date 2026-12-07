@@ -133,11 +133,13 @@
         <h3 class="group-title">画面</h3>
 
         <div class="setting-row">
-          <label for="camera-slider">摄像头背景 (Camera)</label>
-          <input type="range" id="camera-slider" min="0" max="255" step="5" value="255">
-          <span id="camera-value">100%</span>
+          <label for="bg-dim-slider">背景亮度</label>
+          <input type="range" id="bg-dim-slider" min="10" max="100" step="5" value="40">
+          <span id="bg-dim-value">40%</span>
         </div>
-        <p class="setting-hint">拖到 0 可关闭摄像头画面。手势识别仍会工作。</p>
+        <p class="setting-hint">
+          圆盘外曲绘的亮度。调低更暗、音符更醒目；调高曲绘更清楚。
+        </p>
       </div>
 
       <!-- ===== 音量 ===== -->
