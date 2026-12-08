@@ -469,13 +469,16 @@ const FIRST_NOTE_BEAT = 3;        // 第 3 拍是第一个重音
     push();
 
     if (kind === 'touch') {
-      // 触摸演示：外框固定 + 内框收缩，两个框重合的瞬间就是最佳判定点
-      const r = judgeRadius * TOUCH_RADIUS_RATIO;
-      const px = baseX + dx * r;
-      const py = baseY + dy * r;
+      // 触摸演示：外框固定 + 内框收缩，两个框重合的瞬间就是最佳判定点。
+      // 位置用 touchZonePosition，和正式游玩的内屏分区保持一致。
+      const touchItem = (lesson.pattern || []).find((it) => it.type === 'touch')
+        || { zone: 'B', zi: 3 };
+      const pos = touchZonePosition(touchItem.zone, touchItem.zi);
+      const px = pos.x;
+      const py = pos.y;
 
       const OUTER = 46;    // 外框（固定）
-      const INNER_MAX = 150;
+      const INNER_MAX = 110;
 
       // 演示时间轴：0~100% 内框一路收缩，到 DEMO_HIT_AT 时正好重合
       const pIn = constrain(phase / DEMO_HIT_AT, 0, 1.35);

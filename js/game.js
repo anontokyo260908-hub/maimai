@@ -906,6 +906,7 @@ function drawFrame() {
   if (paused) {
     drawDisc();
     drawJudgePoints();
+    drawTouchZoneGrid(pausedNow());
     drawHandIndicators();
     drawNotes(pausedNow());
     drawMissEffects();
@@ -922,7 +923,8 @@ function drawFrame() {
 
   drawDisc();
   drawJudgePoints();
-
+  // 内屏触摸分区底纹：让玩家提前看到下一颗触摸音符会落在哪一格
+  drawTouchZoneGrid(now);
   // 教程讲解阶段：在圆盘上演示一个假音符，让玩家先看懂再动手
   if (isTutorialMode() && typeof Tutorial !== 'undefined' && Tutorial.drawDemo) {
     Tutorial.drawDemo();
@@ -1262,13 +1264,145 @@ function noteProgress(n, now) {
 }
 
 /**
- * 内屏触摸点的位置（画在圆盘内侧）。
- * 触摸是「内屏」，所以半径取判定圈的 45% 左右。
+ * ============ 内屏触摸分区 ============
+ *
+ * 对齐 maimai DX 原版的蜂窝结构：两圈、每圈交错排列。
+ *
+ *   A 区：正中心（1 个）
+ *   内圈：B1~B8 占 0°/45°/…/315°；E1~E8 整体偏 22.5° 插在空档里
+ *   外圈：C1~C8 占 0°/45°/…/315°；D1~D8 整体偏 22.5° 插在空档里
+ *
+ * 这样 A/B/C/D/E 各自的 1~8 号都有唯一位置，不会像以前那样
+ * 「每个字母只映射到一个角度」，导致所有 B 区音符叠在同一点。
  */
-const TOUCH_RADIUS_RATIO = 0.45;
+// 内屏半径 / 判定圈半径。
+//
+// 原版 maimai 的内屏很大，几乎占满判定圈内部。
+// 这里取 0.72，正好和曲绘圆盘（discRadius / judgeRadius ≈ 0.79）接近，
+// 也留出足够的格子间距，不至于挤成一团。
+const TOUCH_RADIUS_RATIO = 0.72;
 
+// 四圈相对「内屏半径」的比例（由内到外：B → E → C → D）
+const TOUCH_RING_B = 0.42;
+const TOUCH_RING_E = 0.60;
+const TOUCH_RING_C = 0.78;
+const TOUCH_RING_D = 0.90;
+
+// 「偏离 22.5°」用的角度，让内外两圈交错成蜂窝
+const TOUCH_HALF_STEP_DEG = 22.5;
+
+/**
+ * 取某个触摸区的屏幕坐标。
+ * @param {string} zone   'A'~'E'
+ * @param {number} index  1~8
+ */
+function touchZonePosition(zone, index) {
+  const R = judgeRadius * TOUCH_RADIUS_RATIO;
+  const z = (zone || 'A').toUpperCase();
+  const i = Math.max(1, Math.min(8, Math.round(index || 1)));
+
+  if (z === 'A') return { x: centerX, y: centerY };
+
+  // 基准方向：i=1 在正上方，顺时针每档 45°
+  const baseDeg = (i - 1) * 45;
+
+  let radiusRatio;
+  let offsetDeg = 0;
+  switch (z) {
+    case 'B': radiusRatio = TOUCH_RING_B; offsetDeg = 0; break;
+    case 'E': radiusRatio = TOUCH_RING_E; offsetDeg = TOUCH_HALF_STEP_DEG; break;
+    case 'C': radiusRatio = TOUCH_RING_C; offsetDeg = 0; break;
+    case 'D': radiusRatio = TOUCH_RING_D; offsetDeg = TOUCH_HALF_STEP_DEG; break;
+    default:  radiusRatio = TOUCH_RING_B; offsetDeg = 0;
+  }
+
+  const ang = (baseDeg + offsetDeg) * Math.PI / 180 - Math.PI / 2 + ROTATION_OFFSET;
+  const radius = radiusRatio * R;
+  return {
+    x: centerX + Math.cos(ang) * radius,
+    y: centerY + Math.sin(ang) * radius,
+    ang,
+  };
+}
+
+/** 兼容旧调用：只给了角度、没给区号时退回内圈那一环 */
 function touchPosition(zoneAngle) {
   return polarPosition(zoneAngle, judgeRadius * TOUCH_RADIUS_RATIO);
+}
+
+/**
+ * 画出内屏的全部触摸格子（A/B/C/D/E 共 33 个位置）。
+ *
+ * 用和判定范围线一样的淡白描边，让玩家提前看到
+ * 「下一颗触摸音符会出现在哪个格子」。
+ * 有音符正在接近时，对应格子会亮起来。
+ *
+ * @param {number} now 谱面时间；传 null 表示只画底纹
+ */
+function drawTouchZoneGrid(now) {
+  const R = judgeRadius * TOUCH_RADIUS_RATIO;
+  if (R < 20) return;
+
+  // 正在接近的触摸音符 → 记录每个格子最近的进度，用于高亮
+  const hot = {};   // key = zone+index → progress
+  if (now !== null && now !== undefined && Array.isArray(notes)) {
+    for (const n of notes) {
+      if (n.type !== 'touch' || n.judged) continue;
+      const p = noteProgress(n, now);
+      if (p < -0.02 || p > 1.4) continue;
+      const key = (n.zone || 'A') + (n.zoneIndex || 1);
+      if (hot[key] === undefined || p > hot[key]) hot[key] = p;
+    }
+  }
+
+  push();
+  rectMode(CENTER);
+
+  // ---- 内屏边界 ----
+  noFill();
+  stroke(255, 255, 255, 22);
+  strokeWeight(1);
+  circle(centerX, centerY, R * 2);
+
+  // ---- 逐个格子 ----
+  const cellSize = TOUCH_OUTER_SIZE;
+  const zones = ['B', 'E', 'C', 'D'];
+  for (const z of zones) {
+    for (let i = 1; i <= 8; i++) {
+      const pos = touchZonePosition(z, i);
+      const key = z + i;
+      const p = hot[key];
+
+      // 底纹：淡白描边，和判定范围线同一种感觉。
+      // 曲绘比较亮，alpha 太低会完全看不见，这里取 70。
+      const baseAlpha = 70;
+      const hotAlpha = p === undefined ? 0 : 120 + 90 * Math.max(0, 1 - Math.abs(p - 1) * 3);
+      const alpha = Math.max(baseAlpha, hotAlpha);
+
+      push();
+      translate(pos.x, pos.y);
+      // 不旋转：和触摸音符的方块保持同一朝向，一眼能对上「音符会落在这格」
+      noFill();
+      // 平时淡白描边；有音符接近时转成青色并加粗
+      if (p === undefined) stroke(255, 255, 255, alpha);
+      else stroke(color(0, 212, 255, alpha));
+      strokeWeight(p === undefined ? 1.2 : 2.2);
+      // 和音符同尺寸（40px），相邻格间距 55px，看起来是连贯的格子网
+      rect(0, 0, cellSize, cellSize, 8);
+      pop();
+    }
+  }
+
+  // ---- A 区（中心）----
+  const aHot = hot.A1;
+  noFill();
+  if (aHot === undefined) stroke(255, 255, 255, 52);
+  else stroke(color(0, 212, 255, 90 + 80 * Math.max(0, 1 - Math.abs(aHot - 1) * 3)));
+  strokeWeight(aHot === undefined ? 1.2 : 2.2);
+  circle(centerX, centerY, cellSize);
+
+  rectMode(CORNER);
+  pop();
 }
 
 /**
@@ -1299,7 +1433,7 @@ function notePosition(n, now) {
   }
 
   if (n.type === 'touch') {
-    return touchPosition(n.angle);
+    return touchZonePosition(n.zone, n.zoneIndex);
   }
 
   // tap / hold：允许越过判定圈继续外飞，但限幅避免飞太远
@@ -1473,11 +1607,13 @@ function drawDoubleLinks(now) {
  * 玩家只要在「两个框差不多一样大」的时候盖住它就行，
  * 这比一个静止的小方块直观得多。
  */
-const TOUCH_OUTER_SIZE = 46;     // 外框边长（固定）
-const TOUCH_INNER_MAX = 150;     // 内框最大边长（刚出现时）
+const TOUCH_OUTER_SIZE = 40;     // 外框边长（固定）
+// 内框起点不能太大：内屏相邻格子只有 40~50px 间距，
+// 150px 的内框会盖住旁边三四个格子，看不出音符到底落在哪一格。
+const TOUCH_INNER_MAX = 96;      // 内框最大边长（刚出现时）
 
 function drawTouchNote(n, now) {
-  const pos = touchPosition(n.angle);
+  const pos = touchZonePosition(n.zone, n.zoneIndex);
   const p = noteProgress(n, now);       // 0 = 刚出现, 1 = 到判定时刻
 
   // 还没到出现时间就不画
@@ -2678,7 +2814,7 @@ function checkTouchHits(judgeNow) {
     const diff = abs(judgeNow - n.hitTime);
     if (diff > JUDGE_WINDOWS.good) continue;
 
-    const pos = touchPosition(n.angle);
+    const pos = touchZonePosition(n.zone, n.zoneIndex);
     // 命中半径跟着内框大小走：内框还在很大时不算命中，
     // 逼玩家在「两框重合」附近才盖上去 —— 和视觉提示保持一致。
     const pNow = noteProgress(n, chartTimeMs());
