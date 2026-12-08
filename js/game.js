@@ -3841,6 +3841,13 @@ function drawCalibrationHands() {
   textSize(14);
   text('把 手 放 在 框 内', cx, y0 - 22);
 
+  // 右下角显示当前流速，调流速时能立刻对照
+  textAlign(RIGHT, CENTER);
+  textSize(11);
+  fill(color(0, 212, 255, 130));
+  text('流速 ' + settings.speed.toFixed(1), x1 - 10, y1 - 12);
+  textAlign(CENTER, CENTER);
+
   // ---------- 判定线 ----------
   const judgeY = y1 - h * 0.20;
   const laneX = cx;
@@ -3859,44 +3866,69 @@ function drawCalibrationHands() {
   line(laneX - trackHalf - 14, judgeY - 8, laneX - trackHalf - 14, judgeY + 8);
   line(laneX + trackHalf + 14, judgeY - 8, laneX + trackHalf + 14, judgeY + 8);
 
-  // ---------- 下落圆环：只在重音 ----------
+// ---------- 下落圆环 ----------
+  //
+  // 关键设计：
+  //   · 判定线上的音符严格对齐重音（这才是要打的）
+  //   · 轨道上额外填充「陪跑音符」，让画面始终有流动感
+  //   · 陪跑音符只在上方循环，不下落到判定线，不会干扰判定
+  //
+  // 为什么需要陪跑：重音间隔 2000ms，高流速下下落只要 926ms，
+  // 中间 1000ms 无论怎么排都会空。陪跑音符解决视觉空档。
   if (calibrating && calibMode === 'manual' && millis() >= calibStartWall) {
     const elapsed = millis() - calibStartWall;
-
-    // 重音间隔 = 4 拍 = 2000ms
     const accentInterval = CALIB_INTERVAL * 4;
-
-    // 提前量 = 整个重音间隔，音符连续不断
-    const LEAD = accentInterval;
-
+    const LEAD = noteTravelTime();
     const totalMs = CALIB_BEATS * CALIB_INTERVAL;
-    const curBeatNow = Math.floor(elapsed / CALIB_INTERVAL);
 
-    // 第 ai 个重音发生在 (ai * 4 + 3) 拍
-    // 例：ai=0 → 第 3 拍，ai=1 → 第 7 拍
-    const curAccent = Math.floor(curBeatNow / 4);
+    const topY = y0 + 30;
+    const laneLen = judgeY - topY;
 
-    for (let ai = curAccent; ai <= curAccent + 1; ai++) {
+    // ---- ① 陪跑音符：在轨道上匀速循环 ----
+    // 间距 = 下落时长 / 3，保证同时有约 3 个在飞
+    const spacer = Math.max(280, LEAD / 3);
+    const shimCount = 3;
+    for (let si = 0; si < shimCount; si++) {
+      // 让它们错开在重音之间
+      const phase = (elapsed / spacer + si / shimCount) % 1;
+      const shimY = topY + laneLen * phase;
+
+      // 淡：不抢主音符的注意力
+      const shimAlpha = constrain(60 + 40 * Math.sin(millis() / 400 + si), 0, 255);
+      noFill();
+      const shimCol = color(TAP_COLOR);
+      shimCol.setAlpha(shimAlpha);
+      stroke(shimCol);
+      strokeWeight(3);
+      circle(laneX, shimY, 20);
+    }
+
+    // ---- ② 主音符：严格对齐重音，落点就是判定线 ----
+    const cycleNow = Math.floor(elapsed / accentInterval);
+    const lookBack = Math.ceil(LEAD / accentInterval) + 1;
+
+    for (let k = 0; k <= lookBack; k++) {
+      const ai = cycleNow + k;
+      if (ai < 0) continue;
+
       const accentTime = (ai * 4 + 3) * CALIB_INTERVAL;
       if (accentTime >= totalMs) continue;
 
       const dt = elapsed - accentTime;
-      const prog = (dt + LEAD) / LEAD;    // 0=顶部, 1=判定线
-      if (prog < -0.02 || prog > 1.45) continue;
+      const prog = (dt + LEAD) / LEAD;
+      if (prog < -0.05 || prog > 1.2) continue;
 
-      const topY = y0 + 30;
-      const noteY = topY + (judgeY - topY) * constrain(prog, 0, 1.45);
+      const drawProg = Math.min(prog, 1);
+      const noteY = topY + laneLen * drawProg;
 
       let alpha = 255;
-      if (prog > 1) alpha = constrain(255 * (1 - (prog - 1) / 0.45), 0, 255);
+      if (prog > 1) alpha = constrain(255 * (1 - (prog - 1) / 0.2), 0, 255);
       if (alpha <= 0) continue;
 
       const atLine = abs(prog - 1) < 0.07;
 
-      // ---- 圆环：局内 tap 造型 ----
       push();
       noFill();
-
       const ringCol = atLine ? color(255, 255, 255, alpha) : color(TAP_COLOR);
       if (!atLine) ringCol.setAlpha(alpha);
       stroke(ringCol);
@@ -3912,7 +3944,7 @@ function drawCalibrationHands() {
       pop();
     }
 
-    // 判定线脉冲：每拍轻轻亮一下，重音明显更亮
+    // ---- ③ 判定线脉冲 ----
     const beatPhase = (elapsed % CALIB_INTERVAL) / CALIB_INTERVAL;
     if (beatPhase < 0.14) {
       const amt = 1 - beatPhase / 0.14;
