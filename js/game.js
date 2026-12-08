@@ -1276,66 +1276,98 @@ function noteProgress(n, now) {
  * 「每个字母只映射到一个角度」，导致所有 B 区音符叠在同一点。
  */
 // 内屏半径 / 判定圈半径。
-//
-// 原版 maimai 的内屏很大，几乎占满判定圈内部。
-// 这里取 0.72，正好和曲绘圆盘（discRadius / judgeRadius ≈ 0.79）接近，
-// 也留出足够的格子间距，不至于挤成一团。
+// 内屏几乎占满判定圈内部，取 0.72 和曲绘圆盘（≈0.79）接近。
 const TOUCH_RADIUS_RATIO = 0.72;
 
-// 四圈相对「内屏半径」的比例（由内到外：B → E → C → D）
-const TOUCH_RING_B = 0.42;
-const TOUCH_RING_E = 0.60;
-const TOUCH_RING_C = 0.78;
-const TOUCH_RING_D = 0.90;
+// 各圈相对「内屏半径」的半径比例
+const TOUCH_RING_B = 0.52;    // 内圈六边形蜂巢
+const TOUCH_RING_MID = 0.86;  // 外圈：四角 + 四边
 
-// 「偏离 22.5°」用的角度，让内外两圈交错成蜂窝
-const TOUCH_HALF_STEP_DEG = 22.5;
+// 六边形外接圆半径（相对内屏半径）
+const TOUCH_HEX_RADIUS = 0.19;
 
 /**
- * 取某个触摸区的屏幕坐标。
+ * 取某个触摸格的屏幕坐标。
+ *
+ * 分区按原版布局：
+ *   A1          中心 1 格
+ *   B1~B8       内圈 8 格（六边形蜂巢）
+ *   D1~D4       四角 4 格
+ *   E1~E4       四边 4 格
+ *   C1~C8       不在内屏画格子 —— 直接落在外面已有的 8 个按键上
+ *
+ * 注意：谱面里 D5~D8 / E5~E8 也会出现，但原版内屏只有四角四边共 8 格，
+ * 所以 5~8 折回 1~4（D5→D1、D6→D2…）。
+ *
  * @param {string} zone   'A'~'E'
  * @param {number} index  1~8
  */
 function touchZonePosition(zone, index) {
   const R = judgeRadius * TOUCH_RADIUS_RATIO;
   const z = (zone || 'A').toUpperCase();
-  const i = Math.max(1, Math.min(8, Math.round(index || 1)));
 
-  if (z === 'A') return { x: centerX, y: centerY };
-
-  // 基准方向：i=1 在正上方，顺时针每档 45°
-  const baseDeg = (i - 1) * 45;
-
-  let radiusRatio;
-  let offsetDeg = 0;
-  switch (z) {
-    case 'B': radiusRatio = TOUCH_RING_B; offsetDeg = 0; break;
-    case 'E': radiusRatio = TOUCH_RING_E; offsetDeg = TOUCH_HALF_STEP_DEG; break;
-    case 'C': radiusRatio = TOUCH_RING_C; offsetDeg = 0; break;
-    case 'D': radiusRatio = TOUCH_RING_D; offsetDeg = TOUCH_HALF_STEP_DEG; break;
-    default:  radiusRatio = TOUCH_RING_B; offsetDeg = 0;
+  if (z === 'A') {
+    return { x: centerX, y: centerY, r: 0, ang: -PI / 2 };
   }
 
-  const ang = (baseDeg + offsetDeg) * Math.PI / 180 - Math.PI / 2 + ROTATION_OFFSET;
-  const radius = radiusRatio * R;
+  // C 区：直接用外圈那 8 个按键的位置
+  if (z === 'C') {
+    const ci = ((Math.round(index || 1) - 1) % 8 + 8) % 8;
+    const pos = judgePointPosition(ci);
+    const ang = ci * TWO_PI / 8 - PI / 2 + ROTATION_OFFSET;
+    return { x: pos.x, y: pos.y, r: judgeRadius, ang };
+  }
+
+  // B 区：内圈 8 格，1 在正上方，顺时针
+  if (z === 'B') {
+    const i = Math.max(1, Math.min(8, Math.round(index || 1)));
+    const ang = (i - 1) * 45 * Math.PI / 180 - PI / 2 + ROTATION_OFFSET;
+    const radius = TOUCH_RING_B * R;
+    return {
+      x: centerX + Math.cos(ang) * radius,
+      y: centerY + Math.sin(ang) * radius,
+      r: radius,
+      ang,
+    };
+  }
+
+  // D 区：四角（45/135/225/315°）
+  // E 区：四边（0/90/180/270° = 上右下左）
+  // 5~8 折回 1~4
+  const four = ((Math.round(index || 1) - 1) % 4 + 4) % 4;
+  const deg = (z === 'D') ? (45 + four * 90) : (four * 90);
+  const ang = deg * Math.PI / 180 - PI / 2 + ROTATION_OFFSET;
+  const radius = TOUCH_RING_MID * R;
   return {
     x: centerX + Math.cos(ang) * radius,
     y: centerY + Math.sin(ang) * radius,
+    r: radius,
     ang,
   };
 }
 
-/** 兼容旧调用：只给了角度、没给区号时退回内圈那一环 */
+/** 兼容旧调用 */
 function touchPosition(zoneAngle) {
   return polarPosition(zoneAngle, judgeRadius * TOUCH_RADIUS_RATIO);
 }
 
+/** 画一个六边形（第一个顶点指向 ang 方向） */
+function hexPath(cx, cy, r, ang) {
+  beginShape();
+  for (let k = 0; k < 6; k++) {
+    const a = ang + k * PI / 3;
+    vertex(cx + Math.cos(a) * r, cy + Math.sin(a) * r);
+  }
+  endShape(CLOSE);
+}
+
 /**
- * 画出内屏的全部触摸格子（A/B/C/D/E 共 33 个位置）。
+ * 画出内屏的触摸分区（A 中心 + B 内圈 8 + D 四角 + E 四边 = 17 格）。
  *
- * 用和判定范围线一样的淡白描边，让玩家提前看到
- * 「下一颗触摸音符会出现在哪个格子」。
- * 有音符正在接近时，对应格子会亮起来。
+ * 用和判定范围线一样的淡白描边，让玩家提前看到下一颗触摸音符落在哪一格。
+ * 有音符接近时，对应格子会转成青色。
+ *
+ * C 区不在这里画 —— 它直接用外圈那 8 个按键。
  *
  * @param {number} now 谱面时间；传 null 表示只画底纹
  */
@@ -1343,65 +1375,83 @@ function drawTouchZoneGrid(now) {
   const R = judgeRadius * TOUCH_RADIUS_RATIO;
   if (R < 20) return;
 
-  // 正在接近的触摸音符 → 记录每个格子最近的进度，用于高亮
-  const hot = {};   // key = zone+index → progress
+  // 正在接近的触摸音符 → 记录每格进度，用于高亮
+  const hot = {};
   if (now !== null && now !== undefined && Array.isArray(notes)) {
     for (const n of notes) {
       if (n.type !== 'touch' || n.judged) continue;
+      if ((n.zone || 'A').toUpperCase() === 'C') continue;   // C 在外圈按键上
       const p = noteProgress(n, now);
       if (p < -0.02 || p > 1.4) continue;
-      const key = (n.zone || 'A') + (n.zoneIndex || 1);
+      const key = (n.zone || 'A').toUpperCase() + (n.zoneIndex || 1);
       if (hot[key] === undefined || p > hot[key]) hot[key] = p;
     }
   }
 
+  const hexR = R * TOUCH_HEX_RADIUS;
+
   push();
-  rectMode(CENTER);
 
   // ---- 内屏边界 ----
   noFill();
-  stroke(255, 255, 255, 22);
+  stroke(255, 255, 255, 18);
   strokeWeight(1);
   circle(centerX, centerY, R * 2);
 
-  // ---- 逐个格子 ----
-  const cellSize = TOUCH_OUTER_SIZE;
-  const zones = ['B', 'E', 'C', 'D'];
-  for (const z of zones) {
-    for (let i = 1; i <= 8; i++) {
-      const pos = touchZonePosition(z, i);
-      const key = z + i;
-      const p = hot[key];
+  // ---- 统一的画格函数 ----
+  const drawCell = (key, pos, shape) => {
+    const p = hot[key];
+    const baseAlpha = 62;
+    const hotAlpha = p === undefined ? 0 : 130 + 90 * Math.max(0, 1 - Math.abs(p - 1) * 3);
+    const alpha = Math.max(baseAlpha, hotAlpha);
 
-      // 底纹：淡白描边，和判定范围线同一种感觉。
-      // 曲绘比较亮，alpha 太低会完全看不见，这里取 70。
-      const baseAlpha = 70;
-      const hotAlpha = p === undefined ? 0 : 120 + 90 * Math.max(0, 1 - Math.abs(p - 1) * 3);
-      const alpha = Math.max(baseAlpha, hotAlpha);
+    noFill();
+    stroke(p === undefined ? color(255, 255, 255, alpha) : color(0, 212, 255, alpha));
+    strokeWeight(p === undefined ? 1.2 : 2.2);
 
+    const s = hexR * 0.94;
+    if (shape === 'square') {
+      // 四角：正方形
       push();
       translate(pos.x, pos.y);
-      // 不旋转：和触摸音符的方块保持同一朝向，一眼能对上「音符会落在这格」
-      noFill();
-      // 平时淡白描边；有音符接近时转成青色并加粗
-      if (p === undefined) stroke(255, 255, 255, alpha);
-      else stroke(color(0, 212, 255, alpha));
-      strokeWeight(p === undefined ? 1.2 : 2.2);
-      // 和音符同尺寸（40px），相邻格间距 55px，看起来是连贯的格子网
-      rect(0, 0, cellSize, cellSize, 8);
+      rotate(pos.ang + PI / 4);
+      rect(-s * 0.78, -s * 0.78, s * 1.56, s * 1.56, 6);
       pop();
+    } else if (shape === 'diamond') {
+      // 四边：菱形
+      push();
+      translate(pos.x, pos.y);
+      rotate(pos.ang);
+      beginShape();
+      vertex(0, -s); vertex(s, 0); vertex(0, s); vertex(-s, 0);
+      endShape(CLOSE);
+      pop();
+    } else if (shape === 'circle') {
+      circle(pos.x, pos.y, s * 1.6);
+    } else {
+      // 内圈：六边形，vertex 朝外形成蜂巢
+      hexPath(pos.x, pos.y, s, pos.ang);
     }
+  };
+
+  // ---- A 中心 ----
+  drawCell('A1', touchZonePosition('A', 1), 'circle');
+
+  // ---- B 内圈 8 ----
+  for (let i = 1; i <= 8; i++) {
+    drawCell('B' + i, touchZonePosition('B', i), 'hex');
   }
 
-  // ---- A 区（中心）----
-  const aHot = hot.A1;
-  noFill();
-  if (aHot === undefined) stroke(255, 255, 255, 52);
-  else stroke(color(0, 212, 255, 90 + 80 * Math.max(0, 1 - Math.abs(aHot - 1) * 3)));
-  strokeWeight(aHot === undefined ? 1.2 : 2.2);
-  circle(centerX, centerY, cellSize);
+  // ---- D 四角 ----
+  for (let i = 1; i <= 4; i++) {
+    drawCell('D' + i, touchZonePosition('D', i), 'square');
+  }
 
-  rectMode(CORNER);
+  // ---- E 四边 ----
+  for (let i = 1; i <= 4; i++) {
+    drawCell('E' + i, touchZonePosition('E', i), 'diamond');
+  }
+
   pop();
 }
 
