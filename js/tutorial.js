@@ -30,7 +30,16 @@ const Tutorial = (function () {
   const BEAT_MS = 60000 / BPM;      // 一拍 500ms
   const TIP_MS = 1900;              // 每条讲解文字停留时长
   const COUNTDOWN_MS = 3000;        // 倒数 3 秒（3 → 2 → 1）
-  const FIRST_NOTE_BEAT = 4;        // 练习开始后第 4 拍出第一个音符
+  // 重拍规则：每 4 拍一个重音，音符只在重拍出现。
+//   0嗒 1嗒 2嗒 [3咚] | 4嗒 5嗒 6嗒 [7咚] | ...
+// 这样和延迟校准、正式游玩的节奏感一致。
+function isAccentBeat(beat) {
+  return beat % 4 === 3;
+}
+
+// 第一个音符放在第一个重拍的【前一个重拍对齐位置】，
+// 也就是给玩家 4 拍熟悉节奏后，从第 3 拍的重音开始。
+const FIRST_NOTE_BEAT = 3;        // 第 3 拍是第一个重音
 
   // 教程音符统一放在圆盘【最下面两个键】，因为：
   //   · 手在画面下方，抬起来打得顺，识别也更稳
@@ -56,10 +65,10 @@ const Tutorial = (function () {
       ],
       passNeed: 4,
       pattern: [
-        { beat: FIRST_NOTE_BEAT + 0, type: 'tap', angle: BTN_RIGHT },
-        { beat: FIRST_NOTE_BEAT + 2, type: 'tap', angle: BTN_LEFT },
-        { beat: FIRST_NOTE_BEAT + 4, type: 'tap', angle: BTN_RIGHT },
-        { beat: FIRST_NOTE_BEAT + 6, type: 'tap', angle: BTN_LEFT },
+        { beat: FIRST_NOTE_BEAT + 0,  type: 'tap', angle: BTN_RIGHT },
+        { beat: FIRST_NOTE_BEAT + 4,  type: 'tap', angle: BTN_LEFT },
+        { beat: FIRST_NOTE_BEAT + 8,  type: 'tap', angle: BTN_RIGHT },
+        { beat: FIRST_NOTE_BEAT + 12, type: 'tap', angle: BTN_LEFT },
       ],
     },
     {
@@ -72,9 +81,9 @@ const Tutorial = (function () {
       ],
       passNeed: 3,
       pattern: [
-        { beat: FIRST_NOTE_BEAT + 0, type: 'hold', angle: BTN_RIGHT, beats: 1 },
-        { beat: FIRST_NOTE_BEAT + 4, type: 'hold', angle: BTN_LEFT, beats: 1 },
-        { beat: FIRST_NOTE_BEAT + 8, type: 'hold', angle: BTN_RIGHT, beats: 1.5 },
+        { beat: FIRST_NOTE_BEAT + 0,  type: 'hold', angle: BTN_RIGHT, beats: 1 },
+        { beat: FIRST_NOTE_BEAT + 4,  type: 'hold', angle: BTN_LEFT, beats: 1 },
+        { beat: FIRST_NOTE_BEAT + 8,  type: 'hold', angle: BTN_RIGHT, beats: 1.5 },
       ],
     },
     {
@@ -87,9 +96,9 @@ const Tutorial = (function () {
       ],
       passNeed: 4,
       pattern: [
-        { beat: FIRST_NOTE_BEAT + 0, type: 'tap', angle: BTN_RIGHT, double: BTN_LEFT },
-        { beat: FIRST_NOTE_BEAT + 4, type: 'tap', angle: BTN_LEFT, double: BTN_RIGHT },
-        { beat: FIRST_NOTE_BEAT + 8, type: 'tap', angle: BTN_RIGHT, double: BTN_LEFT },
+        { beat: FIRST_NOTE_BEAT + 0,  type: 'tap', angle: BTN_RIGHT, double: BTN_LEFT },
+        { beat: FIRST_NOTE_BEAT + 4,  type: 'tap', angle: BTN_LEFT, double: BTN_RIGHT },
+        { beat: FIRST_NOTE_BEAT + 8,  type: 'tap', angle: BTN_RIGHT, double: BTN_LEFT },
         { beat: FIRST_NOTE_BEAT + 12, type: 'tap', angle: BTN_LEFT, double: BTN_RIGHT },
       ],
     },
@@ -103,9 +112,9 @@ const Tutorial = (function () {
       ],
       passNeed: 3,
       pattern: [
-        { beat: FIRST_NOTE_BEAT + 0, type: 'slide', from: BTN_RIGHT, to: BTN_LEFT },
-        { beat: FIRST_NOTE_BEAT + 4, type: 'slide', from: BTN_LEFT, to: BTN_RIGHT },
-        { beat: FIRST_NOTE_BEAT + 8, type: 'slide', from: BTN_RIGHT, to: BTN_LEFT },
+        { beat: FIRST_NOTE_BEAT + 0,  type: 'slide', from: BTN_RIGHT, to: BTN_LEFT },
+        { beat: FIRST_NOTE_BEAT + 4,  type: 'slide', from: BTN_LEFT, to: BTN_RIGHT },
+        { beat: FIRST_NOTE_BEAT + 8,  type: 'slide', from: BTN_RIGHT, to: BTN_LEFT },
       ],
     },
     {
@@ -118,9 +127,9 @@ const Tutorial = (function () {
       ],
       passNeed: 3,
       pattern: [
-        { beat: FIRST_NOTE_BEAT + 0, type: 'touch', zone: 'B', zi: 3, angle: BTN_RIGHT },
-        { beat: FIRST_NOTE_BEAT + 4, type: 'touch', zone: 'C', zi: 1, angle: BTN_LEFT },
-        { beat: FIRST_NOTE_BEAT + 8, type: 'touch', zone: 'B', zi: 7, angle: BTN_RIGHT },
+        { beat: FIRST_NOTE_BEAT + 0,  type: 'touch', zone: 'B', zi: 3, angle: BTN_RIGHT },
+        { beat: FIRST_NOTE_BEAT + 4,  type: 'touch', zone: 'C', zi: 1, angle: BTN_LEFT },
+        { beat: FIRST_NOTE_BEAT + 8,  type: 'touch', zone: 'B', zi: 7, angle: BTN_RIGHT },
       ],
     },
   ];
@@ -325,7 +334,7 @@ const Tutorial = (function () {
     const beatNow = Math.floor(practiceElapsed / BEAT_MS);
     if (beatNow !== lastBeat) {
       lastBeat = beatNow;
-      playDrumBeat(beatNow % 4 === 0);
+      playDrumBeat(isAccentBeat(beatNow));
     }
 
     // 本课是否结束
@@ -390,11 +399,22 @@ const Tutorial = (function () {
     if (counter) counter.textContent = `${idx + 1} / ${total}`;
   }
 
-  /** 鼓点 */
+  /**
+   * 教程鼓点。
+   *
+   * 每拍都有声音（用来数拍子），每 4 拍一次重音（音符出现在这里）。
+   * 和延迟校准的节奏保持一致，玩家学到的节奏感是统一的。
+   */
   function playDrumBeat(accent) {
     if (typeof blip !== 'function') return;
-    if (accent) blip(160, 0.10, 0.35, 'sine', { slideTo: 90 });
-    else blip(320, 0.05, 0.18, 'square');
+    if (accent) {
+      // 重音：清脆的「咚」
+      blip(1600, 0.10, 0.44, 'sine', { slideTo: 900 });
+      blip(120, 0.12, 0.36, 'sine', { slideTo: 65 });
+    } else {
+      // 弱拍：轻「嗒」
+      blip(1100, 0.05, 0.18, 'square');
+    }
   }
 
   // -------------------------------------------------------------------------

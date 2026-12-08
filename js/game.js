@@ -1063,10 +1063,18 @@ function judgePointPosition(i) {
 }
 
 function drawJudgePoints() {
+  const r = triggerRadius();   // 判定范围半径
   for (let i = 0; i < 8; i++) {
     const pos = judgePointPosition(i);
     push();
     noFill();
+
+    // ① 判定范围：一圈很淡的白线（比判定点白线透明得多）
+    stroke(255, 255, 255, 42);
+    strokeWeight(1.5);
+    circle(pos.x, pos.y, r * 2);
+
+    // ② 判定点本体
     stroke(255, 255, 255, 200);
     strokeWeight(2);
     circle(pos.x, pos.y, 16);
@@ -2359,6 +2367,36 @@ function drawDebug() {
 }
 
 /**
+ * 取「手的判定点」——用指尖而不是手腕。
+ *
+ * 为什么用指尖：
+ *   · 玩家做捏合动作时，真正「点到」判定点的是指尖，不是手腕
+ *   · 手腕在手掌后方，离判定点还有一段距离，容易判偏
+ *   · 星星的滑动判定本来就用指尖，统一起来手感一致
+ *
+ * 取食指、中指、拇指三个指尖里「离目标最近」的那个。
+ * 传入 targetX/targetY 时返回最近指尖；不传则优先食指。
+ */
+function handJudgePoint(hand, targetX, targetY) {
+  const tips = [hand.points[8], hand.points[12], hand.points[4]]
+    .filter((pt) => pt && Number.isFinite(pt.x) && Number.isFinite(pt.y));
+  if (!tips.length) {
+    // 兜底：指尖数据异常时退回手腕
+    const w = hand.points[0];
+    return (w && Number.isFinite(w.x)) ? w : null;
+  }
+  if (targetX === undefined || targetY === undefined) return tips[0];
+
+  let best = tips[0];
+  let bestD = Infinity;
+  for (const tip of tips) {
+    const d = dist(tip.x, tip.y, targetX, targetY);
+    if (d < bestD) { bestD = d; best = tip; }
+  }
+  return best;
+}
+
+/**
  * 计算捏合比：拇指尖(4)↔食指尖(8) 距离 ÷ 手腕(0)↔中指指尖(12) 距离。
  * 手不可用（太小/不可见）时返回 null。
  */
@@ -2651,12 +2689,12 @@ function checkTouchHits(judgeNow) {
     );
     const hitRadius = TOUCH_OUTER_SIZE * (0.75 + 0.55 * shrinkRatio);
 
-    // 任意一只手盖住触摸点就算
+    // 任意一只手盖住触摸点就算（用指尖，和整体判定一致）
     let hitHand = null;
     for (const hand of hands) {
-      const w = hand.points[0];
-      if (!w || !Number.isFinite(w.x) || !Number.isFinite(w.y)) continue;
-      if (dist(w.x, w.y, pos.x, pos.y) <= hitRadius) { hitHand = hand; break; }
+      const fp = handJudgePoint(hand, pos.x, pos.y);
+      if (!fp || !Number.isFinite(fp.x) || !Number.isFinite(fp.y)) continue;
+      if (dist(fp.x, fp.y, pos.x, pos.y) <= hitRadius) { hitHand = hand; break; }
     }
 
     if (!hitHand) continue;
@@ -2687,10 +2725,11 @@ function reassignHolds() {
 
     // 找另一只停在判定点的捏合手
     const pos = judgePointPosition(note.targetAngle);
-    const alt = hands.find((h) =>
-      h.id !== id && isPinching(h) &&
-      dist(h.points[0].x, h.points[0].y, pos.x, pos.y) < triggerRadius()
-    );
+    const alt = hands.find((h) => {
+      if (h.id === id || !isPinching(h)) return false;
+      const fp = handJudgePoint(h, pos.x, pos.y);
+      return fp && dist(fp.x, fp.y, pos.x, pos.y) < triggerRadius();
+    });
 
     if (alt) {
       delete holdTracker[id];
@@ -2707,16 +2746,19 @@ function reassignHolds() {
  * 所以这里用 judgeToChart() 换算，避免特效画在错误位置。
  */
 function graspStart(hand, judgeNow) {
-  const w = hand.points[0];
-  const target = findJudgeTarget(w, judgeNow);
+  // 判定点用「指尖」而不是手腕（和星星保持一致）
+  const w = hand.points[0];           // 手腕：仅用于空判特效定位
+  const finger = handJudgePoint(hand); // 指尖：判定用
+  const target = findJudgeTarget(finger, judgeNow);
 
   if (!target) {
     // 没有可判定的音符：找最近判定点画个空判波纹
     let idx = -1;
     let bestDist = Infinity;
+    const probe = finger || w;
     for (let i = 0; i < 8; i++) {
       const pos = judgePointPosition(i);
-      const d = dist(w.x, w.y, pos.x, pos.y);
+      const d = dist(probe.x, probe.y, pos.x, pos.y);
       if (d < bestDist) { bestDist = d; idx = i; }
     }
     if (idx !== -1 && bestDist < triggerRadius()) {
