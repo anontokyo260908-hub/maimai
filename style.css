@@ -1576,34 +1576,41 @@ body.counting-down #combo-box {
   filter: brightness(1.12);
 }
 
+
+
 /* --------------------------------------------------------------------------
-   校准模式（重做）
+   校准模式：取景框在左，面板在右，互不遮挡
    --------------------------------------------------------------------------
-   之前是「面板缩到左下角」，看起来很怪。
-   现在改成：
-     · 面板正常居中，但只显示「手感 + 延迟校准」两组卡片
-     · 其它卡片 hidden，面板自然变矮
-     · 面板半透明，能透过它看到后面的校准画面
+   取景框由 game.js 画在画布左侧（28% 位置，46% 宽）。
+   面板固定到右侧，半透明，不盖住框。
    -------------------------------------------------------------------------- */
 body.calibrating-mode #settings {
-  background: rgba(6, 8, 16, 0.55);
+  background: transparent;
+  /* 面板靠右 */
   align-items: center;
-  justify-content: center;
-  padding: 20px;
+  justify-content: flex-end;
+  padding: 16px 20px;
+  pointer-events: none;
 }
 
 body.calibrating-mode #settings > .settings-body {
-  max-width: 620px;
-  max-height: 88vh;
+  pointer-events: auto;
+  width: 400px;
+  max-width: 400px;
+  max-height: 92vh;
   overflow-y: auto;
-  /* 半透明：能看到背后的取景框 */
-  background: rgba(16, 18, 32, 0.88);
-  backdrop-filter: blur(3px);
+  padding: 22px 24px;
+  background: rgba(14, 16, 28, 0.94);
+  backdrop-filter: blur(6px);
+  border-radius: 16px;
+  /* 抵消返回按钮造成的偏移 */
+  margin: 0;
 }
 
 body.calibrating-mode .settings-grid {
   grid-template-columns: 1fr;
   gap: 12px;
+  margin-top: 14px;
 }
 
 /* 隐藏与校准无关的卡片 */
@@ -1611,7 +1618,7 @@ body.calibrating-mode .settings-group.calib-hidden {
   display: none !important;
 }
 
-/* 校准相关的卡片高亮一点，表示「这几项会变」 */
+/* 校准卡片高亮，表示「这几项会变」 */
 body.calibrating-mode .settings-group.calib-keep {
   border-color: rgba(0, 212, 255, 0.3);
   background: rgba(0, 212, 255, 0.045);
@@ -1624,4 +1631,19 @@ body.calibrating-mode #combo-box,
 body.calibrating-mode #btn-pause,
 body.calibrating-mode #hud {
   display: none !important;
+}
+
+/* --------------------------------------------------------------------------
+   弹窗标题：移进 body 之后需要调整间距
+   -------------------------------------------------------------------------- */
+#settings > .settings-body > h2,
+#tutorial > .tutorial-body > h2,
+#songselect > .songselect-body > h2 {
+  margin-bottom: 20px;
+  /* 给右上角的返回按钮留出空间，避免标题和按钮重叠 */
+  padding-right: 70px;
+}
+
+#songselect > .songselect-body > h2 {
+  margin-bottom: 22px;
 }

@@ -3725,11 +3725,13 @@ function drawCalibrationHands() {
 
   // ---------- 识别区域框 ----------
   // 校准不需要判定点，但需要一个「把手放这里」的视觉引导。
-  // 用画面中央的一个大圆角框表示摄像头的有效识别区。
-  const w = width * 0.62;
-  const h = height * 0.58;
-  const cx = width * 0.5;
-  const cy = height * 0.56;
+  //
+  // 布局考虑：右侧要放校准面板，如果框居中会被完全挡住。
+  // 所以把框缩小并【靠左】，面板放右侧，两者互不重叠。
+  const w = width * 0.46;
+  const h = height * 0.68;
+  const cx = width * 0.28;      // 靠左
+  const cy = height * 0.5;
 
   // 框内极淡的底色，让「识别区」有实体感
   noStroke();
