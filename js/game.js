@@ -2236,10 +2236,6 @@ function drawHandIndicators(opts) {
     circle(w.x, w.y, 44);
     fill(pinching ? color(255, 213, 74, 190) : color(0, 212, 255, 150));
     circle(w.x, w.y, 26);
-    // 中心小白点，标出精确位置
-    fill(255, 255, 255, 230);
-    circle(w.x, w.y, 7);
-
     // ---------- ③ 指尖小点 ----------
     // 只画三个关键指尖，全画 21 个点会太乱
     const tipIdx = [4, 8, 12];
@@ -2264,11 +2260,43 @@ function drawHandIndicators(opts) {
     // ---------- ④ 状态文字 ----------
     // 位置固定在腕点下方，避免和判定点重叠
     const labelY = w.y + 44;
-    const stateText = pinching ? '捏合' : '张开';
-    const stateColor = pinching ? color(255, 213, 74) : color(0, 212, 255);
+
+    // 判断这只手是否正在拖动星星。
+    // slide 判定的核心是「指尖指到星星」，所以这里检测：
+    // 有没有一个 slide 音符正处于 grabbed 状态、而且它的位置离这只手的指尖很近。
+    const isSliding = (() => {
+      if (typeof notes === 'undefined' || !Array.isArray(notes)) return false;
+      const tips = [hand.points[4], hand.points[8], hand.points[12]]
+        .filter((pt) => pt && Number.isFinite(pt.x) && Number.isFinite(pt.y));
+      if (!tips.length) return false;
+      for (const n of notes) {
+        if (n.type !== 'slide' || n.judged || !n.grabbed) continue;
+        if (n.grabX === undefined) continue;
+        for (const tip of tips) {
+          if (dist(tip.x, tip.y, n.grabX, n.grabY) < 90) return true;
+        }
+      }
+      return false;
+    })();
+
+    // 状态优先级：滑动 > 捏合 > 张开
+    let stateText;
+    let stateColor;
+    if (isSliding) {
+      stateText = '滑动';
+      stateColor = color(255, 213, 74);
+    } else if (pinching) {
+      stateText = '捏合';
+      stateColor = color(255, 213, 74);
+    } else {
+      stateText = '张开';
+      stateColor = color(0, 212, 255);
+    }
 
     // 文字底衬：保证在任何背景上都读得清
-    const label = stateText + (ratio === null || ratio === undefined ? '' : ' ' + ratio.toFixed(2));
+    const label = isSliding
+      ? '滑动'
+      : stateText + (ratio === null || ratio === undefined ? '' : ' ' + ratio.toFixed(2));
     const tw = Math.max(76, label.length * 11 + 24);
     noStroke();
     fill(10, 12, 22, 170);
@@ -2491,17 +2519,27 @@ function checkSlideSwipes(judgeNow) {
 
       const hitR = judgeRadius * SLIDE_FINGER_RATIO;
 
-      // 最近的指尖
+      // 接住判定用「起点判定点」，不是星星当前位置。
+      // 原因：星星沿弧线滑动，它的位置一直在变；而玩家要做的动作是
+      // 「在起点伸手接住」，所以判的是手指到起点的距离。
+      const startPos = polarPosition(from, judgeRadius);
+
+      // 最近的指尖（到起点）
       let minD = Infinity;
       let nearTip = null;
       for (const tip of tips) {
-        const d = dist(tip.x, tip.y, starPos.x, starPos.y);
+        const d = dist(tip.x, tip.y, startPos.x, startPos.y);
         if (d < minD) { minD = d; nearTip = tip; }
       }
 
       // ---- 未接住：判断能不能接住 ----
       if (!n.grabbed) {
-        if (minD > hitR) continue;
+        // 允许在星星出现后、滑到终点前的整段时间内接住
+        const appearT = n.hitTime - noteTravel(n);
+        const endT = (n.tailTime || n.hitTime) + SLIDE_GRACE_MS;
+        if (posNow < appearT || posNow > endT) continue;
+
+        if (minD > hitR * 1.8) continue;
 
         // 首次接住：记一次「首判」等级，但不结算
         if (!n.headJudged) {
@@ -3666,6 +3704,8 @@ const CALIB_BPM = 120;
 const CALIB_INTERVAL = 60000 / CALIB_BPM;   // 500ms
 // 总拍数：必须是 4 的倍数，保证「嗒嗒嗒咚」的完整循环。
 // 16 拍 = 4 个重音，每个重音前 3 个轻拍，结构统一。
+// 16 拍 = 4 组「嗒嗒嗒咚」。
+// 每组 4 拍（3 轻拍 + 1 重拍），共 4 个重音需要打拍。
 const CALIB_BEATS = 16;
 const CALIB_PREPARE_MS = 2000;              // 2 秒预备
 const CALIB_COUNTDOWN_MS = 3000;            // 3-2-1 倒计时 3 秒
