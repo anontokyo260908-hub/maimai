@@ -870,7 +870,11 @@ function drawFrame() {
   }
 
   if (!gameStarted) {
-    updateCalibration(); // 设置面板里的延迟校准测试
+    // 校准阶段也要识别手 + 画标识。
+    // 否则玩家在校准器里捏合时完全看不到反馈，等于盲操作。
+    updateHands();
+    drawCalibrationHands();
+    updateCalibration();
     return;
   }
 
@@ -897,6 +901,7 @@ function drawFrame() {
   if (paused) {
     drawDisc();
     drawJudgePoints();
+    drawHandIndicators();
     drawNotes(pausedNow());
     drawMissEffects();
     drawEmptyEffects();
@@ -932,7 +937,7 @@ function drawFrame() {
 
   // 手势：更新 → 悬停特效 → 命中检测
   updateHands();
-  drawHover();
+  drawHandIndicators();
   checkHandHits(judgeNow);
 
   // 长按期间持续「嗒」声
@@ -2183,21 +2188,108 @@ function keyPressed() {
   if (key === 'x' || key === 'X') spawnOne('touch');
   if (key === 'd' || key === 'D') showDebug = !showDebug;
 }
-
 /**
- * 手腕悬停特效：让玩家实时看到自己的手在屏幕上的位置。
+ * 手部实时标识。
+ *
+ * 目的：让玩家随时知道自己被识别到哪里、当前是什么手势状态。
+ * 这个标识【游戏中】和【延迟校准中】都要画 —— 校准器里玩家需要确认
+ * 捏合动作有没有被正确识别，没有标识就完全是在盲打。
+ *
+ * 画面元素（由内到外）：
+ *   ① 腕点：实心青圆（识别到手的确认）
+ *   ② 光环：脉动圈，捏合时变金色并放大
+ *   ③ 指尖小点：拇指/食指/中指，让玩家知道指尖被识别到哪
+ *   ④ 状态文字：手指名称 + 捏合状态 + 捏合比
  */
-function drawHover() {
+function drawHandIndicators(opts) {
+  const o = opts || {};
+  if (!hands.length) return;
+
   push();
-  noStroke();
+  textAlign(CENTER, CENTER);
+
   for (const hand of hands) {
     const w = hand.points[0];
+    if (!w || !Number.isFinite(w.x) || !Number.isFinite(w.y)) continue;
+
+    const pinching = isHandPinchingDirect(hand);
+    const ratio = pinchRatio(hand);
+
+    // ---------- ① 腕点光环 ----------
+    const pulse = 0.5 + 0.5 * sin(millis() / 220);
+    const ringR = pinching ? 34 + 6 * pulse : 26 + 4 * pulse;
+    noFill();
+    stroke(pinching ? color(255, 213, 74, 190) : color(0, 212, 255, 130));
+    strokeWeight(pinching ? 3 : 2);
+    circle(w.x, w.y, ringR);
+
+    // ---------- ② 腕点实心 ----------
+    noStroke();
     fill(255, 255, 255, 60);
-    circle(w.x, w.y, 46);
-    fill(0, 212, 255, 120);
-    circle(w.x, w.y, 30);
+    circle(w.x, w.y, 44);
+    fill(pinching ? color(255, 213, 74, 190) : color(0, 212, 255, 150));
+    circle(w.x, w.y, 26);
+    // 中心小白点，标出精确位置
+    fill(255, 255, 255, 230);
+    circle(w.x, w.y, 7);
+
+    // ---------- ③ 指尖小点 ----------
+    // 只画三个关键指尖，全画 21 个点会太乱
+    const tipIdx = [4, 8, 12];
+    const tipNames = ['拇', '食', '中'];
+    for (let k = 0; k < tipIdx.length; k++) {
+      const tp = hand.points[tipIdx[k]];
+      if (!tp || !Number.isFinite(tp.x) || !Number.isFinite(tp.y)) continue;
+      noStroke();
+      // 食指尖高亮（最常用）
+      fill(tipIdx[k] === 8 ? color(0, 212, 255, 200) : color(255, 255, 255, 110));
+      circle(tp.x, tp.y, tipIdx[k] === 8 ? 9 : 6);
+
+      // 指尖到腕的细引导线（只画食指，避免杂乱）
+      if (tipIdx[k] === 8) {
+        stroke(color(0, 212, 255, 70));
+        strokeWeight(1);
+        line(w.x, w.y, tp.x, tp.y);
+        noStroke();
+      }
+    }
+
+    // ---------- ④ 状态文字 ----------
+    // 位置固定在腕点下方，避免和判定点重叠
+    const labelY = w.y + 44;
+    const stateText = pinching ? '捏合' : '张开';
+    const stateColor = pinching ? color(255, 213, 74) : color(0, 212, 255);
+
+    // 文字底衬：保证在任何背景上都读得清
+    const label = stateText + (ratio === null || ratio === undefined ? '' : ' ' + ratio.toFixed(2));
+    const tw = Math.max(64, label.length * 9 + 20);
+    noStroke();
+    fill(10, 12, 22, 170);
+    rectMode(CENTER);
+    rect(w.x, labelY, tw, 22, 11);
+    rectMode(CORNER);
+
+    fill(stateColor);
+    textSize(12);
+    textStyle(BOLD);
+    text(label, w.x, labelY);
+    textStyle(NORMAL);
   }
+
   pop();
+}
+
+/**
+ * 直接判断手是否捏合（不依赖 pinchSmooth 缓存）。
+ *
+ * 为什么需要这个：
+ *   isPinching() 读的是 pinchSmooth 缓存，那份缓存在 checkHandHits 里维护。
+ *   但延迟校准阶段游戏循环没跑，缓存是空的，isPinching 永远 false。
+ *   所以校准器和标识都要用这个「现算」版本。
+ */
+function isHandPinchingDirect(hand) {
+  const r = pinchRatio(hand);
+  return r !== null && r !== undefined && r < PINCH_RATIO;
 }
 
 /**
@@ -3549,6 +3641,88 @@ function startCalibration(mode) {
 }
 
 /** 每帧推进校准节拍 */
+/**
+ * 校准场景的手部可视化。
+ *
+ * 校准器里没有判定圈，需要自己画一个「识别区域」，
+ * 让玩家知道手应该放在画面什么位置、以及是否被正确识别。
+ */
+function drawCalibrationHands() {
+  push();
+
+  // ---------- 识别区域框 ----------
+  // 校准不需要判定点，但需要一个「把手放这里」的视觉引导。
+  // 用画面中央的一个大圆角框表示摄像头的有效识别区。
+  const w = width * 0.62;
+  const h = height * 0.58;
+  const cx = width * 0.5;
+  const cy = height * 0.56;
+
+  // 外框
+  noFill();
+  stroke(color(0, 212, 255, 55));
+  strokeWeight(2);
+  rectMode(CENTER);
+  rect(cx, cy, w, h, 18);
+
+  // 四角装饰，让它像个取景框
+  stroke(color(0, 212, 255, 130));
+  strokeWeight(3);
+  const armLen = 34;
+  const x0 = cx - w / 2, x1 = cx + w / 2;
+  const y0 = cy - h / 2, y1 = cy + h / 2;
+  // 左上
+  line(x0, y0 + armLen, x0, y0); line(x0, y0, x0 + armLen, y0);
+  // 右上
+  line(x1 - armLen, y0, x1, y0); line(x1, y0, x1, y0 + armLen);
+  // 左下
+  line(x0, y1 - armLen, x0, y1); line(x0, y1, x0 + armLen, y1);
+  // 右下
+  line(x1 - armLen, y1, x1, y1); line(x1, y1, x1, y1 - armLen);
+
+  rectMode(CORNER);
+
+  // ---------- 区域提示文字 ----------
+  noStroke();
+  fill(color(0, 212, 255, 120));
+  textAlign(CENTER, CENTER);
+  textSize(13);
+  text('把 手 放 在 框 内', cx, y0 - 22);
+
+  // ---------- 手部标识 ----------
+  // 复用游戏里的那套（腕点 + 指尖 + 状态文字）
+  if (typeof drawHandIndicators === 'function') {
+    drawHandIndicators();
+  }
+
+  // ---------- 捏合时的整框反馈 ----------
+  // 让玩家在远处也能看到「这一下被识别到了」
+  let anyPinch = false;
+  for (const hand of hands) {
+    if (isHandPinchingDirect(hand)) { anyPinch = true; break; }
+  }
+  if (anyPinch) {
+    const pulse = 0.5 + 0.5 * sin(millis() / 90);
+    noFill();
+    stroke(color(255, 213, 74, 90 + 80 * pulse));
+    strokeWeight(4);
+    rectMode(CENTER);
+    rect(cx, cy, w + 8, h + 8, 20);
+    rectMode(CORNER);
+  }
+
+  // ---------- 没识别到手时的提示 ----------
+  if (!hands.length) {
+    noStroke();
+    fill(color(255, 213, 74, 160));
+    textAlign(CENTER, CENTER);
+    textSize(15);
+    text('未检测到手　请把手抬到框内', cx, cy + h / 2 - 28);
+  }
+
+  pop();
+}
+
 function updateCalibration() {
   if (!calibrating || calibMode !== 'manual') return;
 
