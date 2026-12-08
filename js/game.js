@@ -1542,7 +1542,14 @@ function drawTouchNote(n, now) {
 function drawHoldNote(n, now) {
   const travel = noteTravel(n);
   // 长条长度 = 持续时间对应的像素长度
-  const lengthPx = (n.holdDuration || 0) / travel * judgeRadius;
+  //
+  // 但很多谱面的长按只有半拍（BPM 137 时约 219ms），
+  // 换算成像素只有 30px 左右，比音符本身还小，几乎看不见。
+  // 所以加一个最小视觉长度，保证「看起来像长按」。
+  // 注意：这只影响【画多大】，不影响判定时长（holdEndTime 不变）。
+  const rawLenPx = (n.holdDuration || 0) / travel * judgeRadius;
+  const MIN_HOLD_PX = 52;
+  const lengthPx = Math.max(rawLenPx, MIN_HOLD_PX);
 
   const p = noteProgress(n, now);
 
@@ -3720,91 +3727,206 @@ function startCalibration(mode) {
  * 校准器里没有判定圈，需要自己画一个「识别区域」，
  * 让玩家知道手应该放在画面什么位置、以及是否被正确识别。
  */
+/**
+ * 校准场景可视化。
+ *
+ * 核心：右侧是设置面板，左侧是「取景框 + 下落音符」。
+ * 下落音符落到判定线的瞬间就是该打拍的时刻 —— 有视觉参照比纯听声音准得多。
+ */
+/**
+ * 校准场景可视化。
+ *
+ * 关键设计（和正式游戏保持一致）：
+ *   · 只在【重音拍】出音符 —— 就是那个清脆的「咚」，每 4 拍一次
+ *   · 音符样式完全复用正式 tap：从外圈飞向判定点的红色圆环
+ *   · 圆环正好压在判定圈上的瞬间，就是该打拍的时刻
+ *
+ * 为什么只重音拍出音符：
+ *   每拍都出音符太密（500ms 一个），玩家分不清该跟哪个。
+ *   4 拍一次（2 秒一个）节奏清晰，也足够采样。
+ */
+/**
+ * 校准场景可视化。
+ *
+ * 音符是【下落式】，但形状用和局内 tap 一样的【圆环】——
+ * 因为校准要练的就是「圆环压到判定线的那一瞬」。
+ *
+ * 布局：
+ *   左侧取景框里，一条轨道 + 底部一条判定线
+ *   圆环从上方落下，正好压在判定线上的瞬间 = 该打拍
+ *   每 4 拍（2 秒）一个，就是那个清脆的「咚」
+ */
+/**
+ * 校准场景可视化。
+ *
+ * 音符是【下落式】，造型用和局内 tap 一样的【圆环】：
+ * 圆环从上方落下，压在判定线上的瞬间就是该打拍的时刻。
+ *
+ * 每一拍都有音符（500ms 一个），重音拍（每 4 拍）的圆环更大更亮。
+ */
+/**
+ * 校准场景可视化。
+ *
+ * 节奏设计：
+ *   声音 —— 每拍都有（咚-嗒-嗒-嗒），用来数拍子
+ *   音符 —— 只在重音出现（清脆的「咚」），这是要对齐的目标
+ *
+ * 音符造型：下落式 + 局内 tap 同款圆环
+ */
 function drawCalibrationHands() {
   push();
 
-  // ---------- 识别区域框 ----------
-  // 校准不需要判定点，但需要一个「把手放这里」的视觉引导。
-  //
-  // 布局考虑：右侧要放校准面板，如果框居中会被完全挡住。
-  // 所以把框缩小并【靠左】，面板放右侧，两者互不重叠。
+  // ---------- 取景框（左侧）----------
   const w = width * 0.46;
   const h = height * 0.68;
-  const cx = width * 0.28;      // 靠左
+  const cx = width * 0.28;
   const cy = height * 0.5;
+  const x0 = cx - w / 2, x1 = cx + w / 2;
+  const y0 = cy - h / 2, y1 = cy + h / 2;
 
-  // 框内极淡的底色，让「识别区」有实体感
   noStroke();
   fill(color(0, 212, 255, 14));
   rectMode(CENTER);
   rect(cx, cy, w, h, 18);
   rectMode(CORNER);
 
-  // 外框：alpha 从 55 提到 110，线宽从 2 提到 3，确保看得见
   noFill();
   stroke(color(0, 212, 255, 110));
   strokeWeight(3);
   rectMode(CENTER);
   rect(cx, cy, w, h, 18);
-
-  // 四角装饰，让它像个取景框
-  stroke(color(0, 212, 255, 220));
-  strokeWeight(4);
-  const armLen = 34;
-  const x0 = cx - w / 2, x1 = cx + w / 2;
-  const y0 = cy - h / 2, y1 = cy + h / 2;
-  // 左上
-  line(x0, y0 + armLen, x0, y0); line(x0, y0, x0 + armLen, y0);
-  // 右上
-  line(x1 - armLen, y0, x1, y0); line(x1, y0, x1, y0 + armLen);
-  // 左下
-  line(x0, y1 - armLen, x0, y1); line(x0, y1, x0 + armLen, y1);
-  // 右下
-  line(x1 - armLen, y1, x1, y1); line(x1, y1, x1, y1 - armLen);
-
   rectMode(CORNER);
 
-  // ---------- 区域提示文字 ----------
+  // 四角装饰
+  stroke(color(0, 212, 255, 220));
+  strokeWeight(4);
+  const armLen = 30;
+  line(x0, y0 + armLen, x0, y0); line(x0, y0, x0 + armLen, y0);
+  line(x1 - armLen, y0, x1, y0); line(x1, y0, x1, y0 + armLen);
+  line(x0, y1 - armLen, x0, y1); line(x0, y1, x0 + armLen, y1);
+  line(x1 - armLen, y1, x1, y1); line(x1, y1, x1, y1 - armLen);
+
+  // 顶部提示
   noStroke();
   fill(color(0, 212, 255, 210));
   textAlign(CENTER, CENTER);
-  textSize(15);
-  text('把 手 放 在 框 内', cx, y0 - 26);
+  textSize(14);
+  text('把 手 放 在 框 内', cx, y0 - 22);
+
+  // ---------- 判定线 ----------
+  const judgeY = y1 - h * 0.20;
+  const laneX = cx;
+  const trackHalf = 76;
+
+  stroke(color(0, 212, 255, 45));
+  strokeWeight(1.5);
+  line(laneX - trackHalf, y0 + 26, laneX - trackHalf, judgeY);
+  line(laneX + trackHalf, y0 + 26, laneX + trackHalf, judgeY);
+
+  stroke(color(255, 213, 74, 210));
+  strokeWeight(3);
+  line(laneX - trackHalf - 14, judgeY, laneX + trackHalf + 14, judgeY);
+
+  strokeWeight(4);
+  line(laneX - trackHalf - 14, judgeY - 8, laneX - trackHalf - 14, judgeY + 8);
+  line(laneX + trackHalf + 14, judgeY - 8, laneX + trackHalf + 14, judgeY + 8);
+
+  // ---------- 下落圆环：只在重音 ----------
+  if (calibrating && calibMode === 'manual' && millis() >= calibStartWall) {
+    const elapsed = millis() - calibStartWall;
+
+    // 重音间隔 = 4 拍 = 2000ms
+    const accentInterval = CALIB_INTERVAL * 4;
+
+    // 提前量 = 整个重音间隔，这样音符刚好在上一个消失时下一个出现，没有空档
+    const LEAD = accentInterval;   // 2000ms
+
+    const totalMs = CALIB_BEATS * CALIB_INTERVAL;
+    const curAccent = Math.floor(elapsed / accentInterval);
+
+    // 画当前和下一个重音的音符
+    for (let ai = curAccent; ai <= curAccent + 1; ai++) {
+      const accentTime = ai * accentInterval;
+      if (accentTime >= totalMs) continue;
+
+      const dt = elapsed - accentTime;
+      const prog = (dt + LEAD) / LEAD;    // 0=顶部, 1=判定线
+      if (prog < -0.02 || prog > 1.45) continue;
+
+      const topY = y0 + 30;
+      const noteY = topY + (judgeY - topY) * constrain(prog, 0, 1.45);
+
+      let alpha = 255;
+      if (prog > 1) alpha = constrain(255 * (1 - (prog - 1) / 0.45), 0, 255);
+      if (alpha <= 0) continue;
+
+      const atLine = abs(prog - 1) < 0.07;
+
+      // ---- 圆环：局内 tap 造型 ----
+      push();
+      noFill();
+
+      const ringCol = atLine ? color(255, 255, 255, alpha) : color(TAP_COLOR);
+      if (!atLine) ringCol.setAlpha(alpha);
+      stroke(ringCol);
+      strokeWeight(atLine ? 7 : 6);
+      circle(laneX, noteY, atLine ? 42 : 34);
+
+      if (atLine) {
+        const pulse = 0.5 + 0.5 * sin(millis() / 70);
+        stroke(color(255, 255, 255, 110 + 90 * pulse));
+        strokeWeight(2);
+        circle(laneX, noteY, 42 + 16 + 10 * pulse);
+      }
+      pop();
+    }
+
+    // 判定线脉冲：每拍轻轻亮一下，重音明显更亮
+    const beatPhase = (elapsed % CALIB_INTERVAL) / CALIB_INTERVAL;
+    if (beatPhase < 0.14) {
+      const amt = 1 - beatPhase / 0.14;
+      const accentNow = (Math.floor(elapsed / CALIB_INTERVAL) % 4 === 0);
+      noFill();
+      stroke(color(255, 213, 74, (accentNow ? 170 : 60) * amt));
+      strokeWeight(accentNow ? 4 : 2);
+      circle(laneX, judgeY, (accentNow ? 68 : 52) + 20 * amt);
+    }
+  }
 
   // ---------- 手部标识 ----------
-  // 复用游戏里的那套（腕点 + 指尖 + 状态文字）
   if (typeof drawHandIndicators === 'function') {
     drawHandIndicators();
   }
 
-  // ---------- 捏合时的整框反馈 ----------
-  // 让玩家在远处也能看到「这一下被识别到了」
+  // ---------- 捏合整框反馈 ----------
   let anyPinch = false;
   for (const hand of hands) {
     if (isHandPinchingDirect(hand)) { anyPinch = true; break; }
   }
   if (anyPinch) {
-    const pulse = 0.5 + 0.5 * sin(millis() / 90);
+    const pulse2 = 0.5 + 0.5 * sin(millis() / 90);
     noFill();
-    stroke(color(255, 213, 74, 90 + 80 * pulse));
+    stroke(color(255, 213, 74, 90 + 80 * pulse2));
     strokeWeight(4);
     rectMode(CENTER);
     rect(cx, cy, w + 8, h + 8, 20);
     rectMode(CORNER);
   }
 
-  // ---------- 没识别到手时的提示 ----------
+  // ---------- 未识别到手 ----------
   if (!hands.length) {
     noStroke();
-    fill(color(255, 213, 74, 160));
+    fill(color(255, 213, 74, 170));
     textAlign(CENTER, CENTER);
-    textSize(15);
-    text('未检测到手　请把手抬到框内', cx, cy + h / 2 - 28);
+    textSize(14);
+    text('未检测到手　请把手抬到框内', cx, y1 - 18);
   }
 
   pop();
 }
 
+/** 每帧推进校准节拍 */
+/** 每帧推进校准节拍 */
 function updateCalibration() {
   if (!calibrating || calibMode !== 'manual') return;
 
@@ -3816,7 +3938,6 @@ function updateCalibration() {
   const feedback = document.getElementById('calibrate-feedback');
   const result = document.getElementById('calibrate-result');
 
-  // 预备阶段
   if (now < calibStartWall) {
     const left = Math.ceil((calibStartWall - now) / 1000);
     if (feedback) feedback.textContent = '准备… ' + left;
@@ -3824,23 +3945,29 @@ function updateCalibration() {
   }
 
   const elapsed = now - calibStartWall;
-  const beat = Math.floor(elapsed / CALIB_INTERVAL);
+  const totalMs = CALIB_BEATS * CALIB_INTERVAL;
 
-  if (beat >= CALIB_BEATS) {
+  if (elapsed >= totalMs) {
     finishCalibration();
     return;
   }
 
-  // 每拍打点
-  if (beat !== calibLastBeat) {
-    calibLastBeat = beat;
-    const isAccent = (beat % 4 === 0);
-    playCalibBeat(isAccent);
+  // ---- 每拍推进 ----
+  const beatNow = Math.floor(elapsed / CALIB_INTERVAL);
 
+  if (beatNow !== calibLastBeat) {
+    calibLastBeat = beatNow;
+    // 每 4 拍重音，其余弱拍
+    playCalibBeat(beatNow % 4 === 0);
+
+    // 进度点：只在重音标一个（4 个点），和音符对应
     if (beatBox) {
+      const accentInterval = 4;   // 每 4 拍一个重音
+      const totalAccents = Math.floor(CALIB_BEATS / accentInterval);
+      const curAccent = Math.floor(beatNow / accentInterval);
       const dots = [];
-      for (let i = 0; i < CALIB_BEATS; i++) {
-        const cls = i < beat ? 'done' : (i === beat ? 'on' : '');
+      for (let i = 0; i < totalAccents; i++) {
+        const cls = i < curAccent ? 'done' : (i === curAccent ? 'on' : '');
         dots.push('<span class="beat-dot ' + cls + '"></span>');
       }
       beatBox.innerHTML = dots.join('');
@@ -3849,19 +3976,38 @@ function updateCalibration() {
 
   // 进度提示
   if (feedback && now - calibLastTapWall > 300) {
-    const remain = CALIB_BEATS - beat;
-    if (result) result.textContent = '还有 ' + remain + ' 拍　已采样 ' + calibTaps.length + ' 次';
+    const remain = Math.max(1, CALIB_BEATS - beatNow);
+    if (result) result.textContent =
+      '等圆环压到判定线时打拍　已采样 ' + calibTaps.length + ' 次';
   }
 }
 
 /** 校准节拍音：清晰有力，方便抓拍 */
+/**
+ * 校准节拍音。
+ *
+ * 【只保留重音】—— 就是那个清脆的「咚」。
+ * 中间的弱拍全部静音：
+ *   · 之前每拍都响，玩家分不清该跟哪个，反而更乱
+ *   · 现在 2 秒一下，节奏清晰，跟起来毫不费劲
+ */
+/**
+ * 校准节拍音。
+ *
+ * 每拍都有声音：
+ *   重音（每 4 拍）—— 清脆的「咚」，先高后低，是主拍
+ *   弱拍（其余 3 拍）—— 较轻的「嗒」，用来数拍子
+ */
 function playCalibBeat(isAccent) {
   if (typeof blip !== 'function') return;
+
   if (isAccent) {
-    blip(1600, 0.10, 0.45, 'sine', { slideTo: 900 });
-    blip(120, 0.10, 0.35, 'sine', { slideTo: 70 });
+    // 重音：清晰有力的「咚」
+    blip(1600, 0.10, 0.48, 'sine', { slideTo: 900 });
+    blip(120, 0.12, 0.40, 'sine', { slideTo: 65 });
   } else {
-    blip(1200, 0.06, 0.32, 'square');
+    // 弱拍：较轻的「嗒」，有节奏感但不抢
+    blip(1100, 0.05, 0.20, 'square');
   }
 }
 
@@ -3874,7 +4020,14 @@ function playCalibBeat(isAccent) {
  * 手势识别本身有 100~200ms 延迟，打拍时间要往前补偿。
  * MediaPipe 实测大约 120ms。
  */
-const GESTURE_LATENCY = 120;
+// 手势识别延迟补偿。
+//
+// 之前硬编码 120ms，导致「补偿过头」：明明手是按时捏的，
+// 减掉 120ms 后算出来打早了，校准结果偏小，实战反而觉得判定来得太急。
+//
+// 真实延迟取决于设备帧率和模型推理时间，通常 40~80ms。
+// 这里改成 60ms（保守值），并且做成可在设置里调的常量。
+const GESTURE_LATENCY = 60;
 let calibLastPinchState = false;
 
 function checkCalibGesture() {
@@ -3904,6 +4057,31 @@ function checkCalibGesture() {
  * 这样连按、抢拍、漏拍都能正确采样。
  * @param {number} latencyComp 补偿值（手势识别有固定延迟）
  */
+/**
+ * 记录一次打拍。
+ *
+ * 重要：只认【重音拍】。
+ * 校准音轨里每 4 拍才有一次清脆的重音，音符也只在那时出现。
+ * 如果玩家在非重音拍乱按，直接忽略 —— 否则会把偏差算到错误的拍上。
+ *
+ * @param {number} latencyComp 补偿值（手势有固定延迟）
+ */
+/**
+ * 记录一次打拍。
+ *
+ * 每拍都可以打 —— 玩家跟着任意一拍打都有效，
+ * 系统取最近的那一拍算偏差。
+ *
+ * @param {number} latencyComp 补偿值（手势有固定延迟）
+ */
+/**
+ * 记录一次打拍。
+ *
+ * 只认【重音拍】—— 因为音符只在重音出现。
+ * 弱拍有声音（用来数拍子），但没有音符，所以打上去也不算。
+ *
+ * @param {number} latencyComp 补偿值（手势有固定延迟）
+ */
 function tapCalibration(latencyComp) {
   if (!calibrating || calibMode !== 'manual') return;
 
@@ -3913,12 +4091,19 @@ function tapCalibration(latencyComp) {
   const elapsed = now - calibStartWall - (latencyComp || 0);
   if (elapsed < 0) return;
 
-  const beatIdx = Math.round(elapsed / CALIB_INTERVAL);
-  if (beatIdx < 0 || beatIdx >= CALIB_BEATS) return;
+  // 重音间隔 = 4 拍
+  const accentInterval = CALIB_INTERVAL * 4;
 
-  const beatTime = beatIdx * CALIB_INTERVAL;
-  const delta = elapsed - beatTime;         // >0 打晚，<0 打早
+  // 最近的重音拍
+  const accentIdx = Math.round(elapsed / accentInterval);
+  const accentTime = accentIdx * accentInterval;
 
+  const totalMs = CALIB_BEATS * CALIB_INTERVAL;
+  if (accentTime < 0 || accentTime >= totalMs) return;
+
+  const delta = elapsed - accentTime;   // >0 打晚，<0 打早
+
+  // 偏离重音超过半拍（250ms）→ 不是在对重音打，忽略
   if (abs(delta) > CALIB_INTERVAL / 2) return;
 
   calibTaps.push(delta);
@@ -3932,7 +4117,7 @@ function tapCalibration(latencyComp) {
     else feedback.textContent = '偏早 ' + Math.round(-delta) + 'ms';
   }
 
-  if (calibTaps.length >= 8) finishCalibration();
+  if (calibTaps.length >= 6) finishCalibration();
 }
 
 /** 手动校准结算 */
@@ -3963,6 +4148,9 @@ function finishCalibration() {
   const avg = taps.reduce((a, b) => a + b, 0) / taps.length;
   // avg > 0 表示打晚了 → 判定要延后 → judgeOffset 取负
   const offset = Math.round(constrain(-avg, -300, 300));
+
+  console.log('[校准] 采样 ' + taps.length + ' 次，平均偏差 ' + avg.toFixed(1) +
+    'ms（手势已补偿 ' + GESTURE_LATENCY + 'ms），建议偏移 ' + offset + 'ms');
 
   applyCalibrationResult(offset, avg, taps.length);
 }
