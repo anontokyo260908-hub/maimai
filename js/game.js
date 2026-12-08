@@ -450,6 +450,9 @@ const SLIDE_FINGER_RATIO = 0.22;
 // 星星滑到终点之后，还允许这么久之内指到（给玩家反应余量）
 const SLIDE_GRACE_MS = 800;
 
+// 星星：手指要滑到终点多近才算完成（比接住的 0.22 稍宽）
+const SLIDE_END_RATIO = 0.28;
+
 let handTrack = {}; // handId → { samples: [{ angle, radius, t }] }
 
 /**
@@ -2428,34 +2431,20 @@ function checkSlideSwipes(judgeNow) {
         continue;
       }
 
-      // ---- 已接住：更新位置 + 判断是否松手 ----
-      if (minD > hitR * 1.5) {
-        // 手指移开了 → 松手，星星回到自主滑行
-        n.grabbed = false;
-        continue;
-      }
+      // ---- 已接住：先判断「是否滑到终点」，再判断「是否松手」----
+      // 顺序很重要：如果把松手判断放前面，手指快速移到终点时
+      // 星星还在上一帧的位置，minD 会瞬间变大，被误判成松手，
+      // 永远走不到终点判定。
+      const endPos = polarPosition(to, judgeRadius);
+      const distToEnd = dist(nearTip.x, nearTip.y, endPos.x, endPos.y);
+      const endHitR = judgeRadius * SLIDE_END_RATIO;
 
-      // 星星跟手指走
+      // 星星跟手指走（先更新位置，判松手才有意义）
       n.grabX = nearTip.x - (n.grabOffsetX || 0);
       n.grabY = nearTip.y - (n.grabOffsetY || 0);
       n.grabbingTime = (n.grabbingTime || 0) + 1;
 
-      // ---- 判断是否滑到终点 ----
-      // 用「手指角度」而不是「星星位置」判断，更符合玩家直觉：
-      // 手指指到终点附近就算滑到了。
-      const ang = atan2(nearTip.y - centerY, nearTip.x - centerX);
-      // 转成角度索引（0~7）
-      const angIdx = ((ang + PI / 2 - ROTATION_OFFSET) / (TWO_PI / 8) + 8 * 10) % 8;
-
-      // 终点的角度索引
-      const targetIdx = ((to % 8) + 8) % 8;
-      // 计算角度差（考虑跨 0 点）
-      let dAng = angIdx - targetIdx;
-      while (dAng > 4) dAng -= 8;
-      while (dAng < -4) dAng += 8;
-
-      // 手指已经到终点附近（±0.55 个判定点宽度）→ 完成
-      if (abs(dAng) < 0.55) {
+      if (distToEnd < endHitR) {
         // 尾判等级
         const diff = abs(judgeNow - n.tailTime);
         let g2;
@@ -2473,6 +2462,13 @@ function checkSlideSwipes(judgeNow) {
           atRadius: judgeRadius,
         });
         break;
+      }
+
+      // ---- 没到终点：检查是否松手 ----
+      // 手指离星星太远（> 2 倍命中半径）才算松手，给一点拖动余量
+      if (minD > hitR * 2) {
+        n.grabbed = false;
+        continue;
       }
     }
   }
@@ -3629,9 +3625,14 @@ function checkCalibGesture() {
   if (!calibrating || calibMode !== 'manual') return;
   if (!hands.length) return;
 
+  // 注意：这里不能用 isPinching()，它依赖 pinchSmooth 缓存，
+  // 而缓存是 checkHandHits 才维护的 —— 校准阶段游戏循环没跑，
+  // 缓存是空的，isPinching 永远返回 false。
+  // 所以直接用 pinchRatio 现算。
   let pinching = false;
   for (const hand of hands) {
-    if (typeof isPinching === 'function' && isPinching(hand)) { pinching = true; break; }
+    const r = pinchRatio(hand);
+    if (r !== null && r !== undefined && r < PINCH_RATIO) { pinching = true; break; }
   }
 
   // 只在「从张开变成捏合」那一刻触发，避免持续捏合重复计数
