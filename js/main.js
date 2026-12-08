@@ -47,14 +47,24 @@ bind('btn-tutorial-start', 'click', () => {
 bind('btn-settings', 'click', () => show('settings'));
 bind('btn-settings-back', 'click', () => hide('settings'));
 
-// 开始游戏：交给 requestStart()，它会在音乐没加载完时先等一下
+// 开始游戏：先进入选曲页，确认曲目后再真正开始
 bind('btn-start', 'click', () => {
-  if (typeof requestStart === 'function') {
-    requestStart(false);
+  if (typeof openSongSelect === 'function') {
+    openSongSelect();
   } else {
-    hide('menu');
-    show('game');
-    startGame();
+    // 兜底：选曲页异常时直接开始
+    if (typeof requestStart === 'function') requestStart(false);
+  }
+});
+
+// 选曲页：返回 / 开始
+bind('btn-songselect-back', 'click', () => hide('songselect'));
+bind('btn-song-start', 'click', () => {
+  if (typeof confirmSongSelect === 'function') {
+    confirmSongSelect();
+  } else {
+    hide('songselect');
+    requestStart(false);
   }
 });
 

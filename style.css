@@ -284,6 +284,8 @@ button:active {
    -------------------------------------------------------------------------- */
 #settings .settings-body {
   position: relative;
+  max-width: 880px;
+  padding: 34px 38px 30px;
 }
 
 /* 返回按钮：右上角小号描边 */
@@ -447,16 +449,22 @@ input[type="range"]::-moz-range-thumb {
    设置分组（音游惯例：按「手感 / 谱面 / 画面」分组）
    -------------------------------------------------------------------------- */
 .settings-group {
-  padding: 20px 0 8px;
-  border-top: 1px solid var(--divider);
+  /* 卡片化：每块独立，用圆角和背景区分，不再靠横线分割 */
+  padding: 20px 22px 18px;
+  border: 1px solid rgba(0, 212, 255, 0.14);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.025);
+  transition: border-color 0.2s ease, background 0.2s ease;
 }
 
 .settings-group:first-child {
-  border-top: none;
-  padding-top: 0;
+  /* 卡片布局下不需要特殊处理 */
 }
 
 .group-title {
+  display: flex;
+  align-items: center;
+  gap: 9px;
   color: var(--cyan);
   font-size: 15px;
   letter-spacing: 2px;
@@ -1335,4 +1343,285 @@ body.counting-down #combo-box {
   color: var(--subtext);
   font-size: 12px;
   opacity: 0.75;
+}
+
+
+
+/* --------------------------------------------------------------------------
+   设置面板：卡片式双列布局
+   -------------------------------------------------------------------------- */
+.settings-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin-top: 18px;
+}
+
+/* 延迟校准占整行（内容较多） */
+.settings-grid > .settings-group:last-child {
+  grid-column: 1 / -1;
+}
+
+/* 窄屏单列 */
+@media (max-width: 720px) {
+  .settings-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.group-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: rgba(0, 212, 255, 0.12);
+  font-size: 13px;
+  letter-spacing: 0;
+  flex-shrink: 0;
+}
+
+/* 卡片悬停时轻微提亮，暗示可交互 */
+.settings-group:hover {
+  border-color: rgba(0, 212, 255, 0.28);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+/* --------------------------------------------------------------------------
+   教程弹窗：视觉重做
+   -------------------------------------------------------------------------- */
+#tutorial > .tutorial-body {
+  /* 用 ID 特异性确保覆盖通用规则里的 480px */
+  max-width: 560px !important;
+  padding: 40px 44px 36px;
+}
+
+/* 顶部主视觉区 */
+.tut-hero {
+  text-align: center;
+  margin-bottom: 26px;
+}
+
+.tut-hero-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  margin-bottom: 18px;
+  font-size: 34px;
+  color: var(--cyan);
+  background: radial-gradient(circle at 35% 30%,
+    rgba(0, 212, 255, 0.28),
+    rgba(0, 212, 255, 0.06));
+  border: 1px solid rgba(0, 212, 255, 0.3);
+  box-shadow: 0 0 28px rgba(0, 212, 255, 0.22);
+}
+
+.tutorial-lead {
+  color: var(--text);
+  font-size: 15px;
+  line-height: 1.85;
+  margin: 0;
+}
+
+/* 五种音符的图标网格 */
+.tut-feature-grid {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 10px;
+  margin-bottom: 28px;
+}
+
+.tut-feature {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 6px 12px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  transition: all 0.18s ease;
+}
+
+.tut-feature:hover {
+  background: rgba(0, 212, 255, 0.08);
+  border-color: rgba(0, 212, 255, 0.28);
+  transform: translateY(-2px);
+}
+
+.tut-feat-icon {
+  font-size: 20px;
+  line-height: 1;
+  text-shadow: 0 0 12px currentColor;
+}
+
+.tut-feature span:last-child {
+  color: var(--subtext);
+  font-size: 12px;
+  letter-spacing: 1px;
+}
+
+/* 开始按钮更醒目 */
+#btn-tutorial-start {
+  font-size: 16px;
+  padding: 15px 24px;
+  border-radius: 12px;
+  letter-spacing: 3px;
+}
+
+/* 窄屏：图标网格换行 */
+@media (max-width: 560px) {
+  .tut-feature-grid {
+    grid-template-columns: repeat(3, 1fr);
+  }
+}
+
+
+/* --------------------------------------------------------------------------
+   选曲页
+   -------------------------------------------------------------------------- */
+#songselect > .songselect-body {
+  max-width: 760px;
+  padding: 34px 38px 30px;
+}
+
+.song-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 22px;
+  max-height: 44vh;
+  overflow-y: auto;
+}
+
+.song-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  width: 100%;
+  padding: 15px 20px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: var(--text);
+  text-align: left;
+  font-size: 15px;
+  transition: all 0.16s ease;
+}
+
+.song-item:hover {
+  background: rgba(0, 212, 255, 0.07);
+  border-color: rgba(0, 212, 255, 0.25);
+}
+
+.song-item.active {
+  background: rgba(0, 212, 255, 0.14);
+  border-color: var(--cyan);
+  box-shadow: 0 0 18px rgba(0, 212, 255, 0.22);
+}
+
+.song-item-title {
+  font-weight: 600;
+  letter-spacing: 1px;
+}
+
+.song-item-level {
+  color: var(--cyan);
+  font-size: 13px;
+  opacity: 0.85;
+  flex-shrink: 0;
+}
+
+.song-detail {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  padding-top: 18px;
+  border-top: 1px solid var(--divider);
+}
+
+.song-detail-info h3 {
+  color: var(--text);
+  font-size: 17px;
+  letter-spacing: 1px;
+  margin-bottom: 5px;
+}
+
+.song-detail-info p {
+  color: var(--subtext);
+  font-size: 13px;
+}
+
+.song-start-btn {
+  flex-shrink: 0;
+  padding: 13px 34px;
+  border-radius: 11px;
+  background: var(--accent);
+  border: 1px solid var(--accent);
+  color: #fff;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 3px;
+  box-shadow: 0 0 20px var(--accent-soft);
+}
+
+.song-start-btn:hover {
+  transform: scale(1.03);
+  filter: brightness(1.12);
+}
+
+/* --------------------------------------------------------------------------
+   校准模式（重做）
+   --------------------------------------------------------------------------
+   之前是「面板缩到左下角」，看起来很怪。
+   现在改成：
+     · 面板正常居中，但只显示「手感 + 延迟校准」两组卡片
+     · 其它卡片 hidden，面板自然变矮
+     · 面板半透明，能透过它看到后面的校准画面
+   -------------------------------------------------------------------------- */
+body.calibrating-mode #settings {
+  background: rgba(6, 8, 16, 0.55);
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+body.calibrating-mode #settings > .settings-body {
+  max-width: 620px;
+  max-height: 88vh;
+  overflow-y: auto;
+  /* 半透明：能看到背后的取景框 */
+  background: rgba(16, 18, 32, 0.88);
+  backdrop-filter: blur(3px);
+}
+
+body.calibrating-mode .settings-grid {
+  grid-template-columns: 1fr;
+  gap: 12px;
+}
+
+/* 隐藏与校准无关的卡片 */
+body.calibrating-mode .settings-group.calib-hidden {
+  display: none !important;
+}
+
+/* 校准相关的卡片高亮一点，表示「这几项会变」 */
+body.calibrating-mode .settings-group.calib-keep {
+  border-color: rgba(0, 212, 255, 0.3);
+  background: rgba(0, 212, 255, 0.045);
+}
+
+/* 校准期间隐藏游戏 HUD */
+body.calibrating-mode #score-box,
+body.calibrating-mode #achieve-box,
+body.calibrating-mode #combo-box,
+body.calibrating-mode #btn-pause,
+body.calibrating-mode #hud {
+  display: none !important;
 }

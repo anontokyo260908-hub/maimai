@@ -42,16 +42,58 @@
     </div>
   </section>
 
+  <!-- 选曲（开始游戏前） -->
+  <section id="songselect" hidden>
+    <button id="btn-songselect-back">返回</button>
+    <h2>选择曲目</h2>
+    <div class="songselect-body">
+      <div id="song-list" class="song-list"></div>
+      <div class="song-detail">
+        <div class="song-detail-info">
+          <h3 id="song-title">—</h3>
+          <p id="song-meta"></p>
+        </div>
+        <button id="btn-song-start" class="song-start-btn">开始游戏</button>
+      </div>
+    </div>
+  </section>
+
   <!-- 教程 -->
   <section id="tutorial" hidden>
     <button id="btn-tutorial-back">返回</button>
     <h2>教程</h2>
     <div class="tutorial-body">
-      <!-- 说明文字全部放进互动教程里（逐条轮播展示），这里只留入口 -->
-      <p class="tutorial-lead">
-        五课，每课教一种音符。<br>
-        跟着鼓点打，做对了才进下一课。
-      </p>
+      <div class="tut-hero">
+        <div class="tut-hero-icon">◎</div>
+        <p class="tutorial-lead">
+          五课，每课教一种音符。<br>
+          跟着鼓点打，做对了才进下一课。
+        </p>
+      </div>
+
+      <div class="tut-feature-grid">
+        <div class="tut-feature">
+          <span class="tut-feat-icon" style="color:#ff3b6b">●</span>
+          <span>单点</span>
+        </div>
+        <div class="tut-feature">
+          <span class="tut-feat-icon" style="color:#ffd54a">▬</span>
+          <span>长按</span>
+        </div>
+        <div class="tut-feature">
+          <span class="tut-feat-icon" style="color:#ffd54a">●●</span>
+          <span>双压</span>
+        </div>
+        <div class="tut-feature">
+          <span class="tut-feat-icon" style="color:#ffd54a">★</span>
+          <span>滑动</span>
+        </div>
+        <div class="tut-feature">
+          <span class="tut-feat-icon" style="color:#00d4ff">▢</span>
+          <span>触摸</span>
+        </div>
+      </div>
+
       <button id="btn-tutorial-start" class="tutorial-start-btn">开始教程</button>
     </div>
   </section>
@@ -61,10 +103,11 @@
     <button id="btn-settings-back">返回</button>
     <h2>设置</h2>
     <div class="settings-body">
+      <div class="settings-grid">
 
       <!-- ===== 音游核心设置 ===== -->
       <div class="settings-group">
-        <h3 class="group-title">手感</h3>
+        <h3 class="group-title"><span class="group-icon">◈</span>手感</h3>
 
         <!-- 流速 -->
         <div class="setting-row">
@@ -89,12 +132,7 @@
 
       <!-- ===== 谱面 ===== -->
       <div class="settings-group">
-        <h3 class="group-title">谱面</h3>
-
-        <div class="setting-row">
-          <label for="chart-select">选择谱面</label>
-          <select id="chart-select"></select>
-        </div>
+        <h3 class="group-title"><span class="group-icon">▤</span>谱面</h3>
 
         <div class="setting-row">
           <label for="chart-offset-slider">谱面起始偏移 (Chart Offset)</label>
@@ -112,7 +150,7 @@
 
       <!-- ===== 画面 ===== -->
       <div class="settings-group">
-        <h3 class="group-title">画面</h3>
+        <h3 class="group-title"><span class="group-icon">◐</span>画面</h3>
 
         <div class="setting-row">
           <label for="bg-dim-slider">背景亮度</label>
@@ -126,7 +164,7 @@
 
       <!-- ===== 音量 ===== -->
       <div class="settings-group">
-        <h3 class="group-title">音量</h3>
+        <h3 class="group-title"><span class="group-icon">◉</span>音量</h3>
 
         <div class="setting-row">
           <label for="music-volume-slider">音乐音量</label>
@@ -150,7 +188,7 @@
 
       <!-- ===== 校准 ===== -->
       <div class="settings-group">
-        <h3 class="group-title">延迟校准</h3>
+        <h3 class="group-title"><span class="group-icon">◷</span>延迟校准</h3>
         <p class="calibrate-tip">
           播放一段节拍音轨，跟着鼓点打拍，系统会算出你的判定偏差。<br>
           <b>空格 / 点击方框 / 捏合手势</b> 三种方式都可以。
@@ -164,6 +202,7 @@
         <div id="calibrate-result"></div>
       </div>
 
+      </div>
     </div>
   </section>
 

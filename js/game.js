@@ -2262,15 +2262,15 @@ function drawHandIndicators(opts) {
 
     // 文字底衬：保证在任何背景上都读得清
     const label = stateText + (ratio === null || ratio === undefined ? '' : ' ' + ratio.toFixed(2));
-    const tw = Math.max(64, label.length * 9 + 20);
+    const tw = Math.max(76, label.length * 11 + 24);
     noStroke();
     fill(10, 12, 22, 170);
     rectMode(CENTER);
-    rect(w.x, labelY, tw, 22, 11);
+    rect(w.x, labelY, tw, 26, 13);
     rectMode(CORNER);
 
     fill(stateColor);
-    textSize(12);
+    textSize(14);
     textStyle(BOLD);
     text(label, w.x, labelY);
     textStyle(NORMAL);
@@ -3486,23 +3486,7 @@ function bindSettingsUI() {
   const beatBox = document.getElementById('beat-indicator');
   if (beatBox) beatBox.addEventListener('click', () => { if (calibrating) tapCalibration(0); });
 
-  // ---- 谱面选择 ----
-  const chartSelect = document.getElementById('chart-select');
-  if (chartSelect) {
-    // 填充选项
-    chartSelect.innerHTML = CHART_SOURCES
-      .map((s, i) => `<option value="${i}">${s.name}</option>`)
-      .join('');
-    chartSelect.value = String(settings.chartIndex);
-    chartSelect.addEventListener('change', async () => {
-      const idx = Number(chartSelect.value);
-      settings.chartIndex = idx;
-      saveSettings();
-      await loadChart(idx);
-      syncChartOffsetUI();
-      showToast('已切换到 ' + CHART_SOURCES[idx].name, 2000);
-    });
-  }
+  // 谱面选择已移到「开始游戏」的选曲页（见 openSongSelect）
 
   // ---- 谱面偏移滑杆 ----
   const offSlider = document.getElementById('chart-offset-slider');
@@ -3523,9 +3507,82 @@ function bindSettingsUI() {
 }
 
 /** 把当前谱面选择同步到下拉框 */
+// ---------------------------------------------------------------------------
+// 选曲页
+// ---------------------------------------------------------------------------
+// 谱面选择从「设置」挪到这里：先选曲、再开始，符合音游习惯。
+// 设置面板只保留手感/画面/音量这类与曲目无关的项。
+
+let selectedSongIndex = 0;
+
+/** 打开选曲页 */
+function openSongSelect() {
+  selectedSongIndex = settings.chartIndex;
+  hide('menu');
+  show('songselect');
+  renderSongList();
+}
+
+/** 渲染曲目列表 */
+function renderSongList() {
+  const list = document.getElementById('song-list');
+  if (!list) return;
+
+  list.innerHTML = CHART_SOURCES.map((s, i) => {
+    const active = i === selectedSongIndex ? ' active' : '';
+    const parts = s.name.split(' · ');
+    const title = parts[0] || s.name;
+    const level = parts[1] || '';
+    return '<button class="song-item' + active + '" data-index="' + i + '">' +
+      '<span class="song-item-title">' + title + '</span>' +
+      '<span class="song-item-level">' + level + '</span>' +
+    '</button>';
+  }).join('');
+
+  // 点击选中
+  list.querySelectorAll('.song-item').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      selectedSongIndex = Number(btn.dataset.index);
+      renderSongList();
+    });
+  });
+
+  updateSongDetail();
+}
+
+/** 更新右侧曲目信息 */
+function updateSongDetail() {
+  const s = CHART_SOURCES[selectedSongIndex] || CHART_SOURCES[0];
+  const parts = s.name.split(' · ');
+  const titleEl = document.getElementById('song-title');
+  const metaEl = document.getElementById('song-meta');
+  if (titleEl) titleEl.textContent = parts[0] || s.name;
+  if (metaEl) {
+    const notes = (chartCache && chartCache.index === selectedSongIndex)
+      ? chartCache.notes.length : '—';
+    metaEl.textContent = (parts[1] || '') + '　·　' + notes + ' 个音符';
+  }
+}
+
+/** 确认选曲并开始游戏 */
+async function confirmSongSelect() {
+  hide('songselect');
+
+  // 换曲目需要重新载入谱面
+  if (selectedSongIndex !== settings.chartIndex) {
+    settings.chartIndex = selectedSongIndex;
+    saveSettings();
+    showToast('正在载入曲目…');
+    await loadChart(settings.chartIndex);
+    hideToast();
+  }
+
+  requestStart(false);
+}
+
+/** 兼容旧调用：保留原函数名，改为渲染选曲列表 */
 function syncChartSelect() {
-  const sel = document.getElementById('chart-select');
-  if (sel) sel.value = String(settings.chartIndex);
+  renderSongList();
 }
 
 /** 同步谱面偏移 UI */
@@ -3614,6 +3671,22 @@ const CALIB_PREPARE_MS = 2000;              // 2 秒预备（来得及准备）
  */
 function startCalibration(mode) {
   ensureSounds();
+
+  // 关键：canvas 挂在 #game 里面，如果 #game 是 hidden，
+  // canvas 的尺寸就是 0x0，画什么都是不可见的。
+  // 所以校准必须先把游戏画布显示出来。
+  show('game');
+  // 设置面板保持显示，但要变成半透明浮层，否则会完全挡住校准画面
+  document.body.classList.add('calibrating-mode');
+  markCalibrationCards(true);
+
+  // 校准也要用手势，必须确保摄像头和识别器都已经就绪。
+  // 之前只有 startGame/startTutorial 会加载识别器，
+  // 直接从设置页进校准的话 recognizer 是 null，updateHands 直接 return，
+  // 手指永远识别不到 —— 这就是「有框但识别不了手势」的原因。
+  if (!video && !cameraPending) warmupCamera();
+  if (!recognizer && !recognizerLoading) loadGestureRecognizer();
+
   calibrating = true;
   calibMode = mode || 'manual';
   calibLastBeat = -1;
@@ -3658,16 +3731,23 @@ function drawCalibrationHands() {
   const cx = width * 0.5;
   const cy = height * 0.56;
 
-  // 外框
+  // 框内极淡的底色，让「识别区」有实体感
+  noStroke();
+  fill(color(0, 212, 255, 14));
+  rectMode(CENTER);
+  rect(cx, cy, w, h, 18);
+  rectMode(CORNER);
+
+  // 外框：alpha 从 55 提到 110，线宽从 2 提到 3，确保看得见
   noFill();
-  stroke(color(0, 212, 255, 55));
-  strokeWeight(2);
+  stroke(color(0, 212, 255, 110));
+  strokeWeight(3);
   rectMode(CENTER);
   rect(cx, cy, w, h, 18);
 
   // 四角装饰，让它像个取景框
-  stroke(color(0, 212, 255, 130));
-  strokeWeight(3);
+  stroke(color(0, 212, 255, 220));
+  strokeWeight(4);
   const armLen = 34;
   const x0 = cx - w / 2, x1 = cx + w / 2;
   const y0 = cy - h / 2, y1 = cy + h / 2;
@@ -3684,10 +3764,10 @@ function drawCalibrationHands() {
 
   // ---------- 区域提示文字 ----------
   noStroke();
-  fill(color(0, 212, 255, 120));
+  fill(color(0, 212, 255, 210));
   textAlign(CENTER, CENTER);
-  textSize(13);
-  text('把 手 放 在 框 内', cx, y0 - 22);
+  textSize(15);
+  text('把 手 放 在 框 内', cx, y0 - 26);
 
   // ---------- 手部标识 ----------
   // 复用游戏里的那套（腕点 + 指尖 + 状态文字）
@@ -3856,6 +3936,7 @@ function tapCalibration(latencyComp) {
 /** 手动校准结算 */
 function finishCalibration() {
   calibrating = false;
+  endCalibrationUI();
 
   const beatBox = document.getElementById('beat-indicator');
   if (beatBox) beatBox.innerHTML = '';
@@ -3882,6 +3963,35 @@ function finishCalibration() {
   const offset = Math.round(constrain(-avg, -300, 300));
 
   applyCalibrationResult(offset, avg, taps.length);
+}
+
+/**
+ * 标记哪些设置卡片属于「校准相关」。
+ *
+ * 校准期间只显示「手感」和「延迟校准」两组，其余（谱面/画面/音量）隐藏，
+ * 让玩家专注在打拍上，也避免打开校准后面板变成一坨。
+ */
+function markCalibrationCards(on) {
+  const grid = document.querySelector('.settings-grid');
+  if (!grid) return;
+
+  const groups = grid.querySelectorAll('.settings-group');
+  groups.forEach((g, i) => {
+    const title = g.querySelector('.group-title');
+    const text = title ? title.textContent : '';
+    // 手感（含判定偏移，校准结果会写进去）和延迟校准本身保留
+    const keep = text.includes('手感') || text.includes('延迟校准');
+    g.classList.toggle('calib-hidden', on && !keep);
+    g.classList.toggle('calib-keep', on && keep);
+  });
+}
+
+/** 校准结束：恢复正常界面（隐藏画布、设置面板恢复不透明） */
+function endCalibrationUI() {
+  document.body.classList.remove('calibrating-mode');
+  markCalibrationCards(false);
+  // 如果当前不在游戏中，就把画布收起来
+  if (!gameStarted) hide('game');
 }
 
 /** 把校准结果写入设置和界面 */
@@ -3916,6 +4026,7 @@ function runAutoCalibration() {
   try {
     if (!audioCtx) {
       calibrating = false;
+      endCalibrationUI();
       if (result) result.textContent = '音频未初始化，请稍后再试';
       return;
     }
@@ -3938,6 +4049,7 @@ function runAutoCalibration() {
 
     setTimeout(() => {
       calibrating = false;
+      endCalibrationUI();
       if (feedback) feedback.textContent = '';
       if (result) {
         result.innerHTML =
