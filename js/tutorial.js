@@ -185,13 +185,20 @@ const Tutorial = (function () {
           fromAngle: item.from, toAngle: item.to,
           angle: item.to, targetAngle: item.to,
           direction: Math.sign(item.to - item.from) || 1,
-          hitTime, judged: false,
+          hitTime,
+          // 首判 + 尾判 两段式（和正式游玩保持一致）
+          tailTime: hitTime + starTravelTime(),
+          headJudged: false,
+          tailJudged: false,
+          sliding: false,
+          slideGrade: null,
+          judged: false,
         });
       } else if (item.type === 'touch') {
         out.push({
           type: 'touch', zone: item.zone, zoneIndex: item.zi,
           angle: item.angle, targetAngle: item.angle,
-          isHold: false, hitTime, judged: false,
+          isHold: false, hitTime, touching: false, judged: false,
         });
       }
     }
@@ -259,6 +266,7 @@ const Tutorial = (function () {
     active = false;
     chartNotes = [];
     notes = [];
+    chartNeedsReload = true;
     showTutorialEnd();
   }
 
@@ -268,6 +276,9 @@ const Tutorial = (function () {
     chartNotes = [];
     notes = [];
     paused = false;
+    // 关键：教程把 chartNotes 换成了课程音符，退出时必须标记，
+    // 否则回到正式游戏后谱面是空的（音符一个都不出）。
+    chartNeedsReload = true;
     // 恢复完成度框和暂停按钮
     if (typeof setTutorialChrome === 'function') setTutorialChrome(false);
     hideTutorialHud();
@@ -276,6 +287,14 @@ const Tutorial = (function () {
   // -------------------------------------------------------------------------
   // 判定回调
   // -------------------------------------------------------------------------
+  /**
+   * 本课一共会产生多少次判定。
+   * 现在所有音符（含 slide）都只判一次。
+   */
+  function totalJudgements() {
+    return lessonNotes.length;
+  }
+
   function onNoteJudged(kind) {
     if (!active) return;
     judgedThisLesson++;
@@ -310,11 +329,14 @@ const Tutorial = (function () {
     }
 
     // 本课是否结束
-    const lastHit = lessonNotes.length
-      ? lessonNotes[lessonNotes.length - 1].hitTime
+    // 注意：slide 是「首判 + 尾判」两段，一个音符会产生 2 次判定，
+    // 所以要按「总判定次数」比，不能拿音符个数比。
+    const lastNote = lessonNotes[lessonNotes.length - 1];
+    const lastEnd = lastNote
+      ? Math.max(lastNote.hitTime, lastNote.tailTime || 0)
       : introMs;
-    const allJudged = judgedThisLesson >= lessonNotes.length;
-    const passedTime = elapsed > lastHit + JUDGE_WINDOWS.good + 600;
+    const allJudged = judgedThisLesson >= totalJudgements();
+    const passedTime = elapsed > lastEnd + JUDGE_WINDOWS.good + 600;
 
     if (allJudged && passedTime) {
       showLessonResult(hitsThisLesson >= lesson.passNeed);
@@ -427,27 +449,56 @@ const Tutorial = (function () {
     push();
 
     if (kind === 'touch') {
-      // 触摸：内屏固定点，做「呼吸 + 闭合」提示
+      // 触摸演示：外框固定 + 内框收缩，两个框重合的瞬间就是最佳判定点
       const r = judgeRadius * TOUCH_RADIUS_RATIO;
       const px = baseX + dx * r;
       const py = baseY + dy * r;
-      const pulse = 0.5 + 0.5 * sin(elapsed / 180);
-      const size = 44 + 10 * pulse;
 
-      noFill();
-      stroke(0, 212, 255, 200);
-      strokeWeight(3);
+      const OUTER = 46;    // 外框（固定）
+      const INNER_MAX = 150;
+
+      // 演示时间轴：0~100% 内框一路收缩，到 DEMO_HIT_AT 时正好重合
+      const pIn = constrain(phase / DEMO_HIT_AT, 0, 1.35);
+      const innerSize = constrain(
+        lerp(INNER_MAX, OUTER, pIn),
+        OUTER * 0.35,
+        INNER_MAX
+      );
+
+      const atHit = abs(phase - DEMO_HIT_AT) < 0.06;
+
       rectMode(CENTER);
-      rect(px, py, size, size, 8);
 
-      // 命中瞬间的扩散方框
-      if (Math.abs(phase - DEMO_HIT_AT) < 0.08) {
-        const t = (phase - (DEMO_HIT_AT - 0.08)) / 0.16;
-        stroke(0, 212, 255, 180 * (1 - t));
-        strokeWeight(4);
-        rect(px, py, size + 60 * t, size + 60 * t, 10);
+      // ---- 外框 ----
+      noFill();
+      stroke(atHit ? color(255, 255, 255) : color(0, 212, 255, 220));
+      strokeWeight(atHit ? 5 : 3.5);
+      rect(px, py, OUTER, OUTER, 8);
+
+      // ---- 内框 ----
+      const innerCol = color(0, 212, 255, atHit ? 150 : 110);
+      fill(innerCol);
+      noStroke();
+      rect(px, py, innerSize, innerSize, 6);
+
+      // ---- 重合瞬间高亮 ----
+      if (atHit) {
+        const pulse = 0.5 + 0.5 * sin(elapsed / 70);
+        noFill();
+        stroke(color(255, 255, 255, 140 + 100 * pulse));
+        strokeWeight(2.5);
+        rect(px, py, OUTER + 8 + 6 * pulse, OUTER + 8 + 6 * pulse, 10);
       }
+
       rectMode(CORNER);
+
+      // 重合时放一次特效
+      if (atHit && !demoHeadHit) {
+        demoHeadHit = true;
+        if (typeof HitFX !== 'undefined') HitFX.spawn(px, py, 'perfect');
+        if (typeof blip === 'function') blip(1046, 0.10, 0.22, 'sine', { slideTo: 1318 });
+      }
+
       pop();
       return;
     }
@@ -459,6 +510,28 @@ const Tutorial = (function () {
 
       // ---- 箭头轨道（复用正式游玩的 drawSlideArrows，保证表现一致）----
       drawSlideArrows(fromI, toI, { alpha: 1, weight: 6, count: 5, armLen: 16 });
+
+      // ---- 起点 / 终点双标记（首判点、尾判点）----
+      const startPt = polarPosition(BTN_RIGHT, judgeRadius);
+      const endPt = polarPosition(BTN_LEFT, judgeRadius);
+
+      // 起点：前段亮，表示「从这里接」
+      if (phase < 0.3) {
+        const a = 200 * (1 - phase / 0.3);
+        noFill();
+        stroke(color(0, 212, 255, a));
+        strokeWeight(3);
+        circle(startPt.x, startPt.y, 40);
+      }
+
+      // 终点：后段亮，表示「要到这里」
+      if (phase > 0.45) {
+        const pulse = 0.5 + 0.5 * sin(elapsed / 90);
+        noFill();
+        stroke(color(255, 213, 74, 170 + 85 * pulse));
+        strokeWeight(3.5);
+        circle(endPt.x, endPt.y, 44 + 12 * pulse);
+      }
 
       // ---- 星星沿弧线移动 ----
       // 0~70% 从起点滑到终点，之后停在终点淡出
@@ -683,6 +756,8 @@ const Tutorial = (function () {
     if (!c) return;
     c.textContent = text;
     c.hidden = !text;
+    // 倒计时显示期间给 body 加标记，让 combo 挪开，避免数字叠在连击上
+    document.body.classList.toggle('counting-down', !!text);
   }
 
   function bindHudButtons() {

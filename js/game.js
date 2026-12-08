@@ -46,6 +46,9 @@ let paused = false;
 let notes = [];                     // 当前场上（已生成）的音符
 let chartNotes = [];                // 整首谱面（从 simai 解析而来，按 hitTime 升序）
 let spawnCursor = 0;                // 下一个要生成的谱面下标
+let chartNeedsReload = false;       // 教程退出后谱面被清空，开局前需要重新载入
+let chartCache = null;              // 上次成功载入的谱面副本 { index, notes, info }
+let countInPending = false;         // 开场鼓点进行中，音乐还没开始
 
 // 谱面来源（可在设置里换）
 // jacket：这首歌的曲绘路径。放一张图片到 assets/jackets/ 下，改这里即可。
@@ -147,6 +150,10 @@ let tutorialStartWall = 0; // 教程本课开始时刻（millis），由教程�
 /** 原始音乐时间（毫秒），不含 offset 补偿 */
 function rawTimeMs() {
   if (paused) return pausedRawTime;
+
+  // 开场鼓点期间：音乐还没开始，时间轴冻结在 0，
+  // 否则音符会在鼓点的时候就提前飞出来。
+  if (countInPending) return 0;
 
   // 教程模式：没有音乐，时间完全由系统时钟驱动。
   // 教程模块在每课开始时把 lessonStartWall 记进 tutorialStartWall，
@@ -435,6 +442,13 @@ let pinchSmooth = {};        // handId → 平滑后的捏合比
 const SWIPE_WINDOW_MS = 90;       // 用最近多少毫秒的角度差算角速度
 const SWIPE_MIN_SPEED = 0.0025;   // 最小角速度（判定点索引/毫秒），约 400ms 划过一格
 const SWIPE_MIN_RADIUS = 0.4;     // 手必须在这个半径比例以外才是「划圈」而不是「点中心」
+
+// 星星：指尖指到多近算命中（相对判定圈半径）。
+// 0.22 大约是判定圈半径的 1/5，屏幕上约 60px，刚好覆盖手指的落点误差。
+const SLIDE_FINGER_RATIO = 0.22;
+
+// 星星滑到终点之后，还允许这么久之内指到（给玩家反应余量）
+const SLIDE_GRACE_MS = 800;
 
 let handTrack = {}; // handId → { samples: [{ angle, radius, t }] }
 
@@ -901,8 +915,12 @@ function drawFrame() {
     Tutorial.drawDemo();
   }
 
-  updateNotes(now);
-  drawNotes(now);
+  // 开场鼓点期间：音符先不出场，等音乐真正开始再飞。
+  // 否则第一颗音符会在鼓点时冻结在半径上，看起来像卡住。
+  if (!countInPending) {
+    updateNotes(now);
+    drawNotes(now);
+  }
   drawMissEffects();
   drawEmptyEffects();
   drawParticles();
@@ -1099,6 +1117,14 @@ function buildChartFromSimai(parsed) {
         direction: n.direction,
         isReturn: !!n.isReturn,
         hitTime: n.hitTime,
+        // ---- 首判 + 尾判 两段式 ----
+        // 原版 maimai 的星星要在起点接住（首判），一路跟到终点（尾判），
+        // 两段各算一次判定。这里用 tailTime 表示「滑到终点」的时刻。
+        tailTime: n.hitTime + starTravelTime(),
+        headJudged: false,     // 首判是否已完成（起点接住）
+        tailJudged: false,     // 尾判是否已完成（滑到终点）
+        sliding: false,        // 是否正在滑动中
+        slideGrade: null,      // 首判的等级，尾判沿用
         judged: false,
       });
     } else if (n.type === 'touch') {
@@ -1142,6 +1168,25 @@ function buildChartFromSimai(parsed) {
 /**
  * 加载谱面（异步）。失败时退回空谱面，避免整局无法开始。
  */
+/**
+ * 从缓存同步还原谱面。
+ *
+ * 为什么需要：教程会把 chartNotes 换成课程音符，退出时清空。
+ * 如果之后直接开正式游戏，谱面是空的 —— 一个音符都不出。
+ * 用缓存可以同步还原，不会像异步 loadChart 那样让开局空跑几秒。
+ *
+ * @returns {boolean} 是否还原成功
+ */
+function restoreChartFromCache() {
+  if (!chartCache || !chartCache.notes || !chartCache.notes.length) return false;
+  if (chartCache.index !== settings.chartIndex) return false;
+
+  chartInfo = chartCache.info;
+  chartNotes = chartCache.notes.map((n) => ({ ...n }));
+  console.log('[谱面] 已从缓存还原：' + chartNotes.length + ' 个音符');
+  return true;
+}
+
 async function loadChart(index) {
   const src = CHART_SOURCES[index] || CHART_SOURCES[0];
   chartLoading = true;
@@ -1168,6 +1213,9 @@ async function loadChart(index) {
         }
       });
     }
+
+    // 缓存一份，供 startGame 在教程之后同步还原（避免开局空窗）
+    chartCache = { index, notes: chartNotes.map((n) => ({ ...n })), info: parsed };
 
     chartLoading = false;
     return true;
@@ -1290,6 +1338,16 @@ function updateNotes(now) {
       continue;
     }
 
+    // slide：单次判定。
+    // 指尖指到就行，过了整个滑动时间（星星滑到终点后还能再拖一会儿）还没指到 → miss。
+    if (n.type === 'slide') {
+      const expireTime = (n.tailTime || n.hitTime) + SLIDE_GRACE_MS;
+      if (!n.judged && judgeNow > expireTime) {
+        applyMiss(n);
+      }
+      continue;
+    }
+
     if (!n.judged && judgeNow > n.hitTime + JUDGE_WINDOWS.good) {
       applyMiss(n);
     }
@@ -1380,36 +1438,92 @@ function drawDoubleLinks(now) {
  * 触摸音符（内屏）：在圆盘内侧画一个方形触摸标记。
  * 离判定时刻越近，越亮。
  */
+/**
+ * 触摸音符绘制 —— 外框 + 内框，两个框完全重合时是最佳判定点。
+ *
+ * 这是原版 maimai 的经典表现：
+ *   · 外框（outer）：一开始就画在目标位置，固定不动，是「判定圈」
+ *   · 内框（inner）：从大到小收缩，正好在 hitTime 时刻与外框重合
+ *   · 完全重合（p = 1）→ 屏幕判定为最佳时机
+ *   · 重合后继续缩小并淡出，表示「错过了」
+ *
+ * 玩家只要在「两个框差不多一样大」的时候盖住它就行，
+ * 这比一个静止的小方块直观得多。
+ */
+const TOUCH_OUTER_SIZE = 46;     // 外框边长（固定）
+const TOUCH_INNER_MAX = 150;     // 内框最大边长（刚出现时）
+
 function drawTouchNote(n, now) {
   const pos = touchPosition(n.angle);
-  const p = constrain(noteProgress(n, now), 0, 1);
+  const p = noteProgress(n, now);       // 0 = 刚出现, 1 = 到判定时刻
 
-  // 刚出现时淡、快到点时亮
-  const alpha = p < 0 ? 0 : constrain(map(p, 0.6, 1, 60, 255), 0, 255);
-  if (alpha <= 0) return;
+  // 还没到出现时间就不画
+  if (p < 0) return;
+
+  // 判定时刻之后：整体淡出
+  let fade = 1;
+  if (p > 1) {
+    fade = constrain(1 - (p - 1) / 0.35, 0, 1);
+    if (fade <= 0) return;
+  }
+
+  // 内框边长：从 TOUCH_INNER_MAX 收到 TOUCH_OUTER_SIZE，p=1 时正好重合
+  const innerSize = constrain(
+    lerp(TOUCH_INNER_MAX, TOUCH_OUTER_SIZE, p),
+    TOUCH_OUTER_SIZE * 0.35,
+    TOUCH_INNER_MAX
+  );
+
+  // 是否已经重合（判定窗口内）
+  const atHit = abs(p - 1) < 0.06;
 
   push();
-  noFill();
-  const c = color(TOUCH_COLOR);
-  c.setAlpha(alpha);
-  stroke(c);
-  strokeWeight(4);
-
-  // 手势覆盖在触摸点上时会「点亮」，给个视觉反馈
-  if (n.touching) {
-    fill(c);
-  }
   rectMode(CENTER);
-  rect(pos.x, pos.y, 30, 30, 6);
 
-  // 区域文字（B3、C1 这种）
-  if (n.zone) {
+  // ---------- 外框（固定不动的判定圈）----------
+  noFill();
+  const outerCol = atHit ? color(255, 255, 255) : color(TOUCH_COLOR);
+  outerCol.setAlpha(255 * fade);
+  stroke(outerCol);
+  strokeWeight(atHit ? 5 : 3.5);
+  rect(pos.x, pos.y, TOUCH_OUTER_SIZE, TOUCH_OUTER_SIZE, 8);
+
+  // 外框四角加一点装饰，让它更像「判定框」而不是普通方框
+  if (atHit) {
+    const glow = color(255, 255, 255);
+    glow.setAlpha(70 * fade);
+    noFill();
+    stroke(glow);
+    strokeWeight(2);
+    rect(pos.x, pos.y, TOUCH_OUTER_SIZE + 14, TOUCH_OUTER_SIZE + 14, 10);
+  }
+
+  // ---------- 内框（收缩中的填充块）----------
+  const innerCol = color(TOUCH_COLOR);
+  innerCol.setAlpha((atHit ? 150 : 110) * fade);
+  fill(innerCol);
+  noStroke();
+  rect(pos.x, pos.y, innerSize, innerSize, 6);
+
+  // ---------- 重合瞬间的高亮 ----------
+  if (atHit) {
+    const pulse = 0.5 + 0.5 * sin(millis() / 70);
+    noFill();
+    stroke(color(255, 255, 255, (140 + 100 * pulse) * fade));
+    strokeWeight(2.5);
+    rect(pos.x, pos.y, TOUCH_OUTER_SIZE + 8 + 6 * pulse, TOUCH_OUTER_SIZE + 8 + 6 * pulse, 10);
+  }
+
+  // ---------- 区域文字 ----------
+  if (n.zone && fade > 0.3) {
     noStroke();
-    fill(c);
+    fill(color(TOUCH_COLOR));
     textAlign(CENTER, CENTER);
     textSize(11);
-    text(n.zone + (n.zoneIndex || ''), pos.x, pos.y + 30);
+    text(n.zone + (n.zoneIndex || ''), pos.x, pos.y + TOUCH_OUTER_SIZE * 0.5 + 16);
   }
+
+  rectMode(CORNER);
   pop();
 }
 
@@ -1483,18 +1597,120 @@ function drawHoldNote(n, now) {
  * slide 音符：判定圈上的箭头轨道 + 星星本体。
  * 箭头从 fromAngle 指向 toAngle，指示滑动方向。
  */
+/**
+ * slide 音符绘制 —— 首判 / 尾判 两段都有明确的视觉标记。
+ *
+ * 画面元素：
+ *   · 箭头轨道（整条路径）
+ *   · 起点圆环：首判点，星星还没出发时高亮，接住后变成「已接」的暗色
+ *   · 终点圆环：尾判点，星星快到时高亮闪烁，提示「要到这里」
+ *   · 星星本体：沿弧线从起点滑向终点
+ *   · 滑动中的拖尾：让「正在跟手」看得很清楚
+ */
 function drawSlideNote(n, now) {
   const from = n.fromAngle ?? n.angle;
   const to = n.toAngle ?? n.angle;
 
-  // ---- 箭头轨道（和教程演示共用同一个函数）----
+  // ---- 箭头轨道 ----
   drawSlideArrows(from, to, { alpha: 1, weight: 6, count: 5, armLen: 16 });
 
-  // ---- 星星本体（沿弧线移动，缓慢自转）----
-  const pos = notePosition(n, now);
-  // 自转速度：按音符自身 hitTime 做相位，避免所有星星同步转
+  const startPos = polarPosition(from, judgeRadius);
+  const endPos = polarPosition(to, judgeRadius);
+
+  const p = noteProgress(n, now);
+
+  push();
+
+  // ---------- 起点圆环（首判点）----------
+  if (!n.headJudged) {
+    // 还没接住：亮青色呼吸，告诉玩家「从这里接」
+    const pulse = 0.5 + 0.5 * sin(millis() / 160);
+    noFill();
+    stroke(color(0, 212, 255, 180 + 70 * pulse));
+    strokeWeight(3);
+    circle(startPos.x, startPos.y, 40 + 8 * pulse);
+
+    // 越接近 hitTime 越亮，形成「快了」的紧迫感
+    if (p > 0.75) {
+      const urg = constrain((p - 0.75) / 0.25, 0, 1);
+      stroke(color(255, 255, 255, 200 * urg));
+      strokeWeight(2);
+      circle(startPos.x, startPos.y, 54 + 20 * urg);
+    }
+  } else {
+    // 已接住：暗掉，表示这段完成了
+    noFill();
+    stroke(color(0, 212, 255, 70));
+    strokeWeight(2);
+    circle(startPos.x, startPos.y, 40);
+  }
+
+  // ---------- 终点圆环（尾判点）----------
+  if (!n.tailJudged) {
+    // 被接住后终点要更醒目：这是玩家要拖过去的目标
+    const nearEnd = p > 0.65 || n.grabbed;
+    if (nearEnd) {
+      // 快到了：金色闪烁
+      const pulse = 0.5 + 0.5 * sin(millis() / 90);
+      noFill();
+      stroke(color(255, 213, 74, 170 + 85 * pulse));
+      strokeWeight(3.5);
+      circle(endPos.x, endPos.y, 44 + 12 * pulse);
+    } else {
+      // 还早：淡淡标出来
+      noFill();
+      stroke(color(255, 213, 74, 90));
+      strokeWeight(2);
+      circle(endPos.x, endPos.y, 44);
+    }
+  }
+
+  // ---------- 星星本体 ----------
+  // 被接住时，星星画在手指位置（跟随），不再是自主滑行的位置
+  let pos;
+  if (n.grabbed && n.grabX !== undefined) {
+    pos = { x: n.grabX, y: n.grabY };
+  } else {
+    pos = notePosition(n, now);
+  }
+
   const rot = (millis() / 620 + (n.hitTime % 1000) / 1000 * TWO_PI) % TWO_PI;
+
+  // ---------- 被接住时的连接线 + 光环 ----------
+  // 让玩家明确看到「星星被我抓住了，正在跟手」
+  if (n.grabbed) {
+    const autoPos = notePosition(n, now);
+    // 手指到自主位置的牵引线，表示「我把它拖走了」
+    noFill();
+    stroke(color(0, 212, 255, 90));
+    strokeWeight(2);
+    line(autoPos.x, autoPos.y, pos.x, pos.y);
+
+    // 星星外面套一圈青色光环，表示已接住
+    const pulse = 0.5 + 0.5 * sin(millis() / 80);
+    noFill();
+    stroke(color(0, 212, 255, 160 + 70 * pulse));
+    strokeWeight(3);
+    circle(pos.x, pos.y, 58 + 8 * pulse);
+  }
+
+  // 自主滑行时画拖尾（表示星星自己在动）
+  if (!n.grabbed && !n.judged && p > 0.05) {
+    const trailSegs = 6;
+    for (let k = 1; k <= trailSegs; k++) {
+      const tp = constrain(p - k * 0.045, 0, 1);
+      const ti = from + (to - from) * tp;
+      const tp2 = polarPosition(ti, judgeRadius);
+      const a = 110 * (1 - k / (trailSegs + 1));
+      noStroke();
+      fill(color(255, 213, 74, a));
+      circle(tp2.x, tp2.y, 20 - k * 2.2);
+    }
+  }
+
   drawStar(pos.x, pos.y, 26, 11, { rot });
+
+  pop();
 }
 
 /**
@@ -1707,6 +1923,72 @@ function applyVolumes() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// 开场鼓点（count-in）
+// ---------------------------------------------------------------------------
+// 开局前打 4 拍，节奏和歌曲 BPM 一致，第 4 拍同时开始播放音乐。
+// 这样玩家能提前进入节拍，不会「歌一响就手忙脚乱」。
+//
+// 实现方式：用 setTimeout 排 4 个鼓点，间隔 = 60/BPM 秒。
+// 第 4 拍（最后一拍）响的同时调 startSongPlayback() 开始播歌。
+let countInTimers = [];
+
+/** 清掉还没触发的开场鼓点（重开一局/中途退出时用） */
+function cancelCountIn() {
+  for (const t of countInTimers) clearTimeout(t);
+  countInTimers = [];
+}
+
+/**
+ * 播开场鼓点。
+ * @param {number} bpm     歌曲 BPM
+ * @param {function} onLast 第 4 拍触发时调用（用来开始播歌）
+ */
+function playCountIn(bpm, onLast) {
+  cancelCountIn();
+
+  const beatMs = 60000 / Math.max(30, bpm || BPM_FALLBACK);
+
+  for (let i = 0; i < 4; i++) {
+    const isLast = (i === 3);
+    const delay = i * beatMs;
+
+    const timer = setTimeout(() => {
+      // 第 4 拍重音，前 3 拍用较轻的音
+      playCountInBeat(isLast, i);
+      if (isLast && typeof onLast === 'function') onLast();
+    }, delay);
+
+    countInTimers.push(timer);
+  }
+}
+
+/**
+ * 单拍鼓点音。
+ *
+ * 之前太轻（440Hz 三角波 + 220Hz 正弦，音量 0.26/0.14），
+ * 没有「点击感」，和音乐里的底鼓混在一起就听不出来了。
+ * 现在改成节拍器式的处理：
+ *   前三拍 —— 短促的高频「嗒」（1200Hz，8ms 起音，急衰减）+ 低频底鼓垫一下
+ *   第四拍 —— 明显更亮更高（1600Hz）+ 更重的底鼓，明确的「开始」
+ *
+ * 关键：所有音都很短（<0.1s），靠瞬态让耳朵抓住，而不是靠音量。
+ */
+function playCountInBeat(isLast, index) {
+  if (typeof blip !== 'function') return;
+
+  if (isLast) {
+    // 第 4 拍：高音「咚」+ 沉重底鼓
+    blip(1600, 0.16, 0.50, 'sine', { slideTo: 1800 });
+    blip(880, 0.10, 0.30, 'square');
+    blip(100, 0.22, 0.55, 'sine', { slideTo: 55 });
+  } else {
+    // 前 3 拍：清晰的「嗒」，瞬态强、尾巴短
+    blip(1200, 0.06, 0.42, 'square', { attack: 0.001 });
+    blip(120, 0.10, 0.38, 'sine', { slideTo: 70 });
+  }
+}
+
 /**
  * 判定瞬间压低音乐，让音效更清楚（持续 120ms 后恢复）。
  * 这是音游常见的「闪避」处理，比单纯提高音效音量更自然。
@@ -1881,7 +2163,8 @@ function spawnOne(type) {
 function keyPressed() {
   // 校准测试中：空格打拍
   if (calibrating) {
-    if (key === ' ') { tapCalibration(); return; }
+    if (key === ' ' || keyCode === 32) { tapCalibration(0); return false; }
+    return;   // 校准中：吃掉所有按键，不要触发游戏内逻辑
   }
 
   if (!gameStarted) return;
@@ -2046,43 +2329,151 @@ function checkHandHits(now) {
 /**
  * slide 判定：手腕在判定圈附近、且角速度方向与滑动方向一致、且速度够快时，判定为划过。
  * 这是「跟着箭头挥手臂」的核心——不要求捏合。
+ *//**
+ * 星星（slide）判定 —— 手指指到就触发。
+ *
+ * 为什么改成这样：
+ *   之前用「手腕位置 + 挥动角速度 + 首判/尾判时间窗」判断，
+ *   条件太多、互相干扰，实际玩起来经常该判不判、不该判乱判。
+ *
+ * 现在的规则很简单：
+ *   1. 取手的【指尖】位置（食指 / 中指 / 拇指，哪个离星星近用哪个）
+ *   2. 星星在屏幕上飞，指尖指到它的判定半径内就算命中
+ *   3. 时间窗放宽到整个星星的存在期间（不用卡 points）
+ *   4. 一次滑动只算一次判定
+ *
+ * 这样做的好处：
+ *   · 和玩家的直觉一致 —— 「我指到了它就该亮」
+ *   · 不依赖挥动速度，慢慢指过去也行
+ *   · 不会因为手势识别抖动导致角速度算错
+ *
+ * 严格度靠「判定等级」体现：指得越准（越靠星星中心）等级越高。
+ */
+/**
+ * 星星（slide）判定 —— 接住 → 跟随 → 到终点。
+ *
+ * 参考原版 maimai 的表现：
+ *   ① 星星沿箭头轨道自己滑
+ *   ② 手指【指到】它就「接住」（不是立刻消失！）
+ *   ③ 接住后，星星跟着手指走
+ *   ④ 手指带它滑到终点 → 完成判定
+ *   ⑤ 中途手指离开 → 星星回到自主滑行（还有机会再接）
+ *
+ * 之前的 bug：指到就 immediate 判定 + 移除音符，
+ * 玩家感觉「一碰就没了」，完全没有「滑」的过程。
+ *
+ * 现在只有「滑到终点」才真正结算，中间可以反复接住/松手。
  */
 function checkSlideSwipes(judgeNow) {
-  // 音符位置要用谱面时间算（不含判定偏移），否则判定偏移调大时
-  // 手要追的位置和屏幕上画的位置会差一截。
   const posNow = chartTimeMs();
 
   for (const hand of hands) {
-    const track = handSwipe(hand.id);
-    if (!track) continue;
-    // 防御：识别异常帧可能给出非有限值，不能让 NaN 穿过所有比较
-    if (!Number.isFinite(track.radius) || !Number.isFinite(track.speed)) continue;
-    if (track.radius < judgeRadius * SWIPE_MIN_RADIUS) continue; // 手太靠近圆心，不算划圈
-    if (abs(track.speed) < SWIPE_MIN_SPEED) continue;            // 划得太慢
+    // 三个指尖任选（拇指/食指/中指），玩家习惯不同
+    const tips = [hand.points[4], hand.points[8], hand.points[12]]
+      .filter((pt) => pt && Number.isFinite(pt.x) && Number.isFinite(pt.y));
+    if (!tips.length) continue;
 
     for (const n of notes) {
       if (n.type !== 'slide' || n.judged) continue;
 
-      // 时间窗（用判定时间）
-      const diff = abs(judgeNow - n.hitTime);
-      if (diff > JUDGE_WINDOWS.good) continue;
+      const from = n.fromAngle ?? n.angle;
+      const to = n.toAngle ?? n.angle;
 
-      // 方向必须和 from→to 一致
-      const dir = Math.sign((n.toAngle ?? n.angle) - (n.fromAngle ?? n.angle)) || 1;
-      if (track.speed * dir <= 0) continue;
+      // 星星「应该」在哪（自主滑行的位置）
+      const autoPos = notePosition(n, posNow);
 
-      // 手当前角度要贴着星星（位置用谱面时间）
-      const starPos = notePosition(n, posNow);
-      const d = dist(hand.points[0].x, hand.points[0].y, starPos.x, starPos.y);
-      if (d > triggerRadius() * 1.35) continue;
+      // 星星「实际」在哪：被接住时跟手指，否则跟自主滑行
+      const starPos = n.grabbed
+        ? { x: n.grabX, y: n.grabY }
+        : autoPos;
 
-      let grade;
-      if (diff <= JUDGE_WINDOWS.perfect) grade = 'perfect';
-      else if (diff <= JUDGE_WINDOWS.great) grade = 'great';
-      else grade = 'good';
+      const hitR = judgeRadius * SLIDE_FINGER_RATIO;
 
-      applyJudge(n, grade, posNow);
-      break; // 一只手一次只吃一个星星
+      // 最近的指尖
+      let minD = Infinity;
+      let nearTip = null;
+      for (const tip of tips) {
+        const d = dist(tip.x, tip.y, starPos.x, starPos.y);
+        if (d < minD) { minD = d; nearTip = tip; }
+      }
+
+      // ---- 未接住：判断能不能接住 ----
+      if (!n.grabbed) {
+        if (minD > hitR) continue;
+
+        // 首次接住：记一次「首判」等级，但不结算
+        if (!n.headJudged) {
+          const diff = abs(judgeNow - n.hitTime);
+          let grade;
+          if (diff <= JUDGE_WINDOWS.perfect) grade = 'perfect';
+          else if (diff <= JUDGE_WINDOWS.great) grade = 'great';
+          else grade = 'good';
+          n.headJudged = true;
+          n.slideGrade = grade;
+          playHoldStartSound();
+          // 接住瞬间的小特效（不结算分数）
+          if (typeof HitFX !== 'undefined') {
+            HitFX.spawn(nearTip.x, nearTip.y, 'great');
+          }
+        }
+
+        // 接住：星星开始跟手指
+        n.grabbed = true;
+        n.grabProgress = n.grabProgress === undefined ? 0 : n.grabProgress;
+        n.grabX = nearTip.x;
+        n.grabY = nearTip.y;
+        // 记录接住时手指相对星星的角度，让拖动更自然
+        n.grabOffsetX = nearTip.x - starPos.x;
+        n.grabOffsetY = nearTip.y - starPos.y;
+        continue;
+      }
+
+      // ---- 已接住：更新位置 + 判断是否松手 ----
+      if (minD > hitR * 1.5) {
+        // 手指移开了 → 松手，星星回到自主滑行
+        n.grabbed = false;
+        continue;
+      }
+
+      // 星星跟手指走
+      n.grabX = nearTip.x - (n.grabOffsetX || 0);
+      n.grabY = nearTip.y - (n.grabOffsetY || 0);
+      n.grabbingTime = (n.grabbingTime || 0) + 1;
+
+      // ---- 判断是否滑到终点 ----
+      // 用「手指角度」而不是「星星位置」判断，更符合玩家直觉：
+      // 手指指到终点附近就算滑到了。
+      const ang = atan2(nearTip.y - centerY, nearTip.x - centerX);
+      // 转成角度索引（0~7）
+      const angIdx = ((ang + PI / 2 - ROTATION_OFFSET) / (TWO_PI / 8) + 8 * 10) % 8;
+
+      // 终点的角度索引
+      const targetIdx = ((to % 8) + 8) % 8;
+      // 计算角度差（考虑跨 0 点）
+      let dAng = angIdx - targetIdx;
+      while (dAng > 4) dAng -= 8;
+      while (dAng < -4) dAng += 8;
+
+      // 手指已经到终点附近（±0.55 个判定点宽度）→ 完成
+      if (abs(dAng) < 0.55) {
+        // 尾判等级
+        const diff = abs(judgeNow - n.tailTime);
+        let g2;
+        if (diff <= JUDGE_WINDOWS.perfect) g2 = 'perfect';
+        else if (diff <= JUDGE_WINDOWS.great) g2 = 'great';
+        else g2 = 'good';
+
+        n.grabbed = false;
+        n.tailJudged = true;
+        n.judged = true;
+
+        // 特效画在终点
+        applyJudge(n, g2, posNow, {
+          atAngle: to,
+          atRadius: judgeRadius,
+        });
+        break;
+      }
     }
   }
 }
@@ -2100,7 +2491,6 @@ function checkSlideSwipes(judgeNow) {
  *   2. 在时间窗内
  *   3. 同一个触摸音符只判一次
  */
-const TOUCH_HIT_RATIO = 0.55;   // 触摸命中半径 = 判定圈 × 此比例（比外圈宽松）
 
 function checkTouchHits(judgeNow) {
   if (!hands.length) return;
@@ -2112,7 +2502,21 @@ function checkTouchHits(judgeNow) {
     if (diff > JUDGE_WINDOWS.good) continue;
 
     const pos = touchPosition(n.angle);
-    const hitRadius = judgeRadius * TOUCH_HIT_RATIO;
+    // 命中半径跟着内框大小走：内框还在很大时不算命中，
+    // 逼玩家在「两框重合」附近才盖上去 —— 和视觉提示保持一致。
+    const pNow = noteProgress(n, chartTimeMs());
+    const innerSize = constrain(
+      lerp(TOUCH_INNER_MAX, TOUCH_OUTER_SIZE, pNow),
+      TOUCH_OUTER_SIZE * 0.35,
+      TOUCH_INNER_MAX
+    );
+    // 内框越大，允许的命中半径越小（要求更精准）
+    // 内框收缩到接近外框时，命中半径达到最大
+    const shrinkRatio = constrain(
+      (TOUCH_INNER_MAX - innerSize) / (TOUCH_INNER_MAX - TOUCH_OUTER_SIZE),
+      0, 1
+    );
+    const hitRadius = TOUCH_OUTER_SIZE * (0.75 + 0.55 * shrinkRatio);
 
     // 任意一只手盖住触摸点就算
     let hitHand = null;
@@ -2246,8 +2650,21 @@ function hitJudge(angleIndex) {
 /**
  * 应用判定结果：计数、计分、连击、音效、特效、移除。
  */
-function applyJudge(note, type, now) {
-  note.judged = true;
+/**
+ * 结算一次判定。
+ *
+ * @param {object} note 音符
+ * @param {string} type perfect / great / good / miss
+ * @param {number} now  用于算特效位置的谱面时间
+ * @param {object} opts 可选：
+ *    keepNote  true = 不移除音符（slide 首判后音符还要继续滑）
+ *    atAngle   特效画在哪个角度（slide 尾判时要画在终点）
+ *    atRadius  特效画在哪个半径（默认判定圈）
+ *    finalized true = 这是整颗音符的最后一次判定
+ */
+function applyJudge(note, type, now, opts) {
+  const o = opts || {};
+
   judgeCounts[type]++;
   updateJudgeHud();
   playJudgeSound(type);
@@ -2264,14 +2681,26 @@ function applyJudge(note, type, now) {
   updateCombo();
   playComboSound(combo);
 
-  const pos = notePosition(note, now === undefined ? chartTimeMs() : now);
-  // 新特效系统：按判定等级给出不同强度的打击表现
+  // ---- 特效位置 ----
+  // slide 的尾判要画在终点，不能还用 notePosition（那算的是星星当前位置）
+  let pos;
+  if (o.atAngle !== undefined) {
+    pos = polarPosition(o.atAngle, o.atRadius === undefined ? judgeRadius : o.atRadius);
+  } else {
+    pos = notePosition(note, now === undefined ? chartTimeMs() : now);
+  }
+
   if (typeof HitFX !== 'undefined') {
     HitFX.spawn(pos.x, pos.y, type);
   } else {
     spawnHitEffect(pos.x, pos.y, JUDGE_COLORS[type]);
   }
 
+  // ---- 是否移除音符 ----
+  // slide 首判后音符还要继续滑到终点，所以不能移除
+  if (o.keepNote) return;
+
+  note.judged = true;
   const idx = notes.indexOf(note);
   if (idx !== -1) notes.splice(idx, 1);
 }
@@ -2660,8 +3089,28 @@ function startGame() {
   }
   updateAchieveHud();
 
-  // 谱面：已经在页面启动时异步载入（见 bootstrapChart）
-  // 这里不再重新生成，直接用载入好的 chartNotes，保证时间轴稳定
+  // 谱面：
+  //   正常情况下，页面启动时已经异步载入好了（见 bootstrapChart），
+  //   这里直接用，保证时间轴稳定。
+  //   但如果刚玩过教程，教程会把 chartNotes 换成课程音符、退出时清空，
+  //   这时必须把正式谱面还原回来，否则开局一个音符都不会出。
+  if (chartNeedsReload || !chartNotes.length) {
+    chartNeedsReload = false;
+    // 先尝试从缓存同步还原（最快，不打断开局）
+    const restored = restoreChartFromCache();
+    if (!restored) {
+      // 缓存没有（比如换过谱面），就异步补载，开局先空跑
+      console.warn('[谱面] 需要重新载入，正在补载…');
+      loadChart(settings.chartIndex).then((ok) => {
+        if (ok) {
+          spawnCursor = 0;
+          notes = [];
+          console.log('[谱面] 补载完成：' + chartNotes.length + ' 个音符');
+        }
+      });
+    }
+  }
+
   spawnCursor = 0;
   notes = [];
 
@@ -2693,36 +3142,50 @@ function startGame() {
   //   所以先 play()，再 seek，再开始计时。
   const startAtMs = Math.max(0, chartOffsetMs - LEAD_IN_MS);
 
-  audioStartWall = millis() - startAtMs; // 兜底时钟：把已跳过的部分补回去
-  clockMode = 'audio';
-  seekTargetMs = startAtMs;
-  seekDoneAt = 0;
+  // ---- 真正开始播放（第 4 个鼓点响时调用）----
+  const beginPlayback = () => {
+    // 注意：计时基准必须在「这一刻」才建立，
+    // 否则鼓点那 4 拍会被算进歌曲时间里，音符全部提前。
+    audioStartWall = millis() - startAtMs;
+    clockMode = 'audio';
+    seekTargetMs = startAtMs;
+    seekDoneAt = 0;
 
-  if (songReady()) {
-    // 应用音乐音量（设置里可能改过）
-    try { song.volume = settings.musicVolume; } catch (e) { /* 忽略 */ }
+    if (songReady()) {
+      try { song.volume = settings.musicVolume; } catch (e) { /* 忽略 */ }
 
-    const p = song.play();
-    const doSeek = () => {
-      try { song.currentTime = startAtMs / 1000; } catch (e) { /* 忽略 */ }
-      seekDoneAt = millis();
-    };
-    // play() 返回 promise 时等它 resolve 再 seek，否则立即 seek
-    if (p && typeof p.then === 'function') {
-      p.then(doSeek, (e) => {
-        console.warn('[音乐] 播放被拒绝，改用系统时钟', e);
-        clockMode = 'wall';
-        audioStartWall = millis() - startAtMs;
-      });
+      const p = song.play();
+      const doSeek = () => {
+        try { song.currentTime = startAtMs / 1000; } catch (e) { /* 忽略 */ }
+        seekDoneAt = millis();
+      };
+      if (p && typeof p.then === 'function') {
+        p.then(doSeek, (e) => {
+          console.warn('[音乐] 播放被拒绝，改用系统时钟', e);
+          clockMode = 'wall';
+          audioStartWall = millis() - startAtMs;
+        });
+      } else {
+        doSeek();
+      }
+      songStarted = true;
     } else {
-      doSeek();
+      clockMode = 'wall';
+      songStarted = true;
+      console.warn('[音乐] 歌曲未加载，使用系统时钟兜底');
     }
-    songStarted = true;
-  } else {
-    clockMode = 'wall';
-    songStarted = true;
-    console.warn('[音乐] 歌曲未加载，使用系统时钟兜底');
-  }
+  };
+
+  // ---- 开场 4 拍鼓点 ----
+  // 鼓点期间音乐还没开始，所以时间轴暂时冻结在 0：
+  // 用一个「等待中」标志让 rawTimeMs() 返回 0，避免音符提前跑。
+  countInPending = true;
+  audioStartWall = millis();     // 临时值，真正开始时会被 beginPlayback 覆盖
+
+  playCountIn(chartBpm(), () => {
+    countInPending = false;
+    beginPlayback();
+  });
 }
 
 /** 停止并归零歌曲 */
@@ -2741,6 +3204,11 @@ let pausedAt = 0;
 
 function pauseGame() {
   if (!gameStarted || gameEnded) return;
+  // 鼓点还没打完就暂停 → 取消，避免音乐在暂停状态下突然开始
+  if (countInPending) {
+    cancelCountIn();
+    countInPending = false;
+  }
   pausedRawTime = rawTimeMs(); // 冻结音乐时间
   paused = true;
   if (song && songStarted) {
@@ -2820,17 +3288,6 @@ on('btn-pause', 'click', pauseGame);
 on('btn-resume', 'click', resumeGame);
 on('btn-pause-restart', 'click', pauseRestart);
 on('btn-quit', 'click', pauseQuit);
-
-// ---------------------------------------------------------------------------
-// 设置面板：流速 / 延迟 / 背景透明度 / 延迟校准
-// ---------------------------------------------------------------------------
-let calibrating = false;
-let calibLastBeat = -1;
-let calibStartWall = 0;
-let calibLastTapWall = 0;
-let calibTaps = [];
-const CALIB_BEATS = 8;
-const CALIB_INTERVAL = 500; // 120 BPM
 
 function bindSettingsUI() {
   const speedSlider = document.getElementById('speed-slider');
@@ -2933,10 +3390,13 @@ function bindSettingsUI() {
   }
 
   const calibBtn = document.getElementById('btn-calibrate');
-  if (calibBtn) calibBtn.addEventListener('click', startCalibration);
+  if (calibBtn) calibBtn.addEventListener('click', () => startCalibration('manual'));
+
+  const calibAutoBtn = document.getElementById('btn-calibrate-auto');
+  if (calibAutoBtn) calibAutoBtn.addEventListener('click', () => startCalibration('auto'));
 
   const beatBox = document.getElementById('beat-indicator');
-  if (beatBox) beatBox.addEventListener('click', () => { if (calibrating) tapCalibration(); });
+  if (beatBox) beatBox.addEventListener('click', () => { if (calibrating) tapCalibration(0); });
 
   // ---- 谱面选择 ----
   const chartSelect = document.getElementById('chart-select');
@@ -3036,76 +3496,189 @@ async function runAutoAlign() {
   }
 }
 
-function startCalibration() {
-  ensureSounds();
-  calibrating = true;
-  calibLastBeat = -1;
-  calibTaps = [];
-  calibStartWall = millis() + 1200; // 1.2 秒预备
-  calibLastTapWall = 0;
+// ---------------------------------------------------------------------------
+// 延迟校准（参考《世界计划》的两种方式）
+// ---------------------------------------------------------------------------
+// 方式一【手动打拍】：播一段节拍音轨，玩家跟着打，统计平均偏差。
+//                     空格 / 点击 / 捏合手势 都算一次打拍。
+// 方式二【自动检测】：用 WebAudio 报告的延迟估算，不需要玩家动手。
+//
+// 关键修复（之前「空格只会再来一次」的原因）：
+//   旧实现依赖「拍号递增」，一次按键后拍号推进，第二次按空格被算到下一拍。
+//   现在改成：每次按键独立计算「离最近节拍的时间差」，连按也能正常采样。
 
-  const feedback = document.getElementById('calibrate-feedback');
-  if (feedback) feedback.textContent = '准备…';
-  const result = document.getElementById('calibrate-result');
-  if (result) result.textContent = '跟着鼓点按空格 / 点击方框';
-}
+let calibrating = false;
+let calibMode = 'manual';        // 'manual' 手动 | 'auto' 自动
+let calibTaps = [];
+let calibStartWall = 0;
+let calibLastBeat = -1;
+let calibLastTapWall = 0;
+
+// 节拍音轨参数
+const CALIB_BPM = 120;
+const CALIB_INTERVAL = 60000 / CALIB_BPM;   // 500ms
+const CALIB_BEATS = 16;                     // 16 拍，约 8 秒
+const CALIB_PREPARE_MS = 2000;              // 2 秒预备（来得及准备）
 
 /**
- * 每帧推进校准节拍：按 120 BPM 打点，并高亮当前拍。
+ * 开始校准。
+ * @param {string} mode 'manual' 手动打拍 / 'auto' 自动检测
  */
-function updateCalibration() {
-  if (!calibrating) return;
-  const now = millis();
-  const beatBox = document.getElementById('beat-indicator');
-  const feedback = document.getElementById('calibrate-feedback');
+function startCalibration(mode) {
+  ensureSounds();
+  calibrating = true;
+  calibMode = mode || 'manual';
+  calibLastBeat = -1;
+  calibTaps = [];
+  calibStartWall = millis() + CALIB_PREPARE_MS;
+  calibLastTapWall = 0;
+  calibLastPinchState = false;
 
-  if (now < calibStartWall) {
-    if (feedback) feedback.textContent = '准备…';
+  const feedback = document.getElementById('calibrate-feedback');
+  const result = document.getElementById('calibrate-result');
+  const beatBox = document.getElementById('beat-indicator');
+  if (beatBox) beatBox.innerHTML = '';
+
+  if (calibMode === 'auto') {
+    if (feedback) feedback.textContent = '正在自动检测…';
+    if (result) result.textContent = '';
+    runAutoCalibration();
     return;
   }
 
-  const beat = Math.floor((now - calibStartWall) / CALIB_INTERVAL);
+  if (feedback) feedback.textContent = '准备…';
+  if (result) {
+    result.textContent = '跟着鼓点按 空格 / 点击方框 / 捏合手势（三种都可以）';
+  }
+}
+
+/** 每帧推进校准节拍 */
+function updateCalibration() {
+  if (!calibrating || calibMode !== 'manual') return;
+
+  // 手势打拍（捏合）
+  checkCalibGesture();
+
+  const now = millis();
+  const beatBox = document.getElementById('beat-indicator');
+  const feedback = document.getElementById('calibrate-feedback');
+  const result = document.getElementById('calibrate-result');
+
+  // 预备阶段
+  if (now < calibStartWall) {
+    const left = Math.ceil((calibStartWall - now) / 1000);
+    if (feedback) feedback.textContent = '准备… ' + left;
+    return;
+  }
+
+  const elapsed = now - calibStartWall;
+  const beat = Math.floor(elapsed / CALIB_INTERVAL);
 
   if (beat >= CALIB_BEATS) {
     finishCalibration();
     return;
   }
 
-  // 只在节拍变化时打点
+  // 每拍打点
   if (beat !== calibLastBeat) {
     calibLastBeat = beat;
-    playJudgeSound(beat === 0 ? 'perfect' : 'good');
+    const isAccent = (beat % 4 === 0);
+    playCalibBeat(isAccent);
+
     if (beatBox) {
-      beatBox.innerHTML = Array.from({ length: CALIB_BEATS }, (_, i) =>
-        `<span class="beat-dot${i === beat ? ' on' : ''}"></span>`
-      ).join('');
+      const dots = [];
+      for (let i = 0; i < CALIB_BEATS; i++) {
+        const cls = i < beat ? 'done' : (i === beat ? 'on' : '');
+        dots.push('<span class="beat-dot ' + cls + '"></span>');
+      }
+      beatBox.innerHTML = dots.join('');
     }
   }
 
-  if (feedback && now - calibLastTapWall > 400) {
-    feedback.textContent = `第 ${Math.min(beat + 1, CALIB_BEATS)} / ${CALIB_BEATS} 拍`;
+  // 进度提示
+  if (feedback && now - calibLastTapWall > 300) {
+    const remain = CALIB_BEATS - beat;
+    if (result) result.textContent = '还有 ' + remain + ' 拍　已采样 ' + calibTaps.length + ' 次';
+  }
+}
+
+/** 校准节拍音：清晰有力，方便抓拍 */
+function playCalibBeat(isAccent) {
+  if (typeof blip !== 'function') return;
+  if (isAccent) {
+    blip(1600, 0.10, 0.45, 'sine', { slideTo: 900 });
+    blip(120, 0.10, 0.35, 'sine', { slideTo: 70 });
+  } else {
+    blip(1200, 0.06, 0.32, 'square');
   }
 }
 
 /**
- * 记录一次打拍，算出距离最近节拍的偏差。
+ * 校准中的手势打拍检测。
+ *
+ * 用「捏合」：拇指和食指靠近再分开算一次。
+ * 相比挥手，捏合动作幅度小、识别延迟更稳定。
+ *
+ * 手势识别本身有 100~200ms 延迟，打拍时间要往前补偿。
+ * MediaPipe 实测大约 120ms。
  */
-function tapCalibration() {
-  if (!calibrating) return;
+const GESTURE_LATENCY = 120;
+let calibLastPinchState = false;
+
+function checkCalibGesture() {
+  if (!calibrating || calibMode !== 'manual') return;
+  if (!hands.length) return;
+
+  let pinching = false;
+  for (const hand of hands) {
+    if (typeof isPinching === 'function' && isPinching(hand)) { pinching = true; break; }
+  }
+
+  // 只在「从张开变成捏合」那一刻触发，避免持续捏合重复计数
+  if (pinching && !calibLastPinchState) {
+    tapCalibration(GESTURE_LATENCY);
+  }
+  calibLastPinchState = pinching;
+}
+
+/**
+ * 记录一次打拍。
+ * 核心：不依赖「拍号递增」，而是算「离最近的节拍有多远」。
+ * 这样连按、抢拍、漏拍都能正确采样。
+ * @param {number} latencyComp 补偿值（手势识别有固定延迟）
+ */
+function tapCalibration(latencyComp) {
+  if (!calibrating || calibMode !== 'manual') return;
+
   const now = millis();
   if (now < calibStartWall) return;
 
-  const beat = Math.round((now - calibStartWall) / CALIB_INTERVAL);
-  if (beat < 0 || beat >= CALIB_BEATS) return;
+  const elapsed = now - calibStartWall - (latencyComp || 0);
+  if (elapsed < 0) return;
 
-  const delta = now - (calibStartWall + beat * CALIB_INTERVAL);
+  const beatIdx = Math.round(elapsed / CALIB_INTERVAL);
+  if (beatIdx < 0 || beatIdx >= CALIB_BEATS) return;
+
+  const beatTime = beatIdx * CALIB_INTERVAL;
+  const delta = elapsed - beatTime;         // >0 打晚，<0 打早
+
+  if (abs(delta) > CALIB_INTERVAL / 2) return;
+
   calibTaps.push(delta);
   calibLastTapWall = now;
 
   const feedback = document.getElementById('calibrate-feedback');
-  if (feedback) feedback.textContent = delta > 30 ? '慢' : delta < -30 ? '快' : '准';
+  if (feedback) {
+    const absDev = Math.abs(delta);
+    if (absDev < 25) feedback.textContent = '很准';
+    else if (delta > 0) feedback.textContent = '偏晚 ' + Math.round(delta) + 'ms';
+    else feedback.textContent = '偏早 ' + Math.round(-delta) + 'ms';
+  }
+
+  if (calibTaps.length >= 8) finishCalibration();
 }
 
+/** 手动校准结算 */
 function finishCalibration() {
   calibrating = false;
 
@@ -3114,23 +3687,30 @@ function finishCalibration() {
 
   const result = document.getElementById('calibrate-result');
   const feedback = document.getElementById('calibrate-feedback');
+  if (feedback) feedback.textContent = '';
 
-  // 去掉最大最小各一个，减少手滑
   let taps = calibTaps.slice();
-  if (taps.length >= 4) {
+  if (taps.length >= 5) {
     taps.sort((a, b) => a - b);
     taps = taps.slice(1, -1);
   }
 
   if (taps.length < 3) {
-    if (feedback) feedback.textContent = '';
-    if (result) result.textContent = '有效打拍太少，请再测一次';
+    if (result) {
+      result.textContent = '有效打拍只有 ' + taps.length + ' 次，至少需要 3 次。请再测一次。';
+    }
     return;
   }
 
   const avg = taps.reduce((a, b) => a + b, 0) / taps.length;
-  // avg > 0 表示玩家平均「打晚了」，需要判定延后 → judgeOffset 取负（负 = 延后）
+  // avg > 0 表示打晚了 → 判定要延后 → judgeOffset 取负
   const offset = Math.round(constrain(-avg, -300, 300));
+
+  applyCalibrationResult(offset, avg, taps.length);
+}
+
+/** 把校准结果写入设置和界面 */
+function applyCalibrationResult(offset, deviation, sampleCount) {
   settings.judgeOffset = offset;
   saveSettings();
 
@@ -3139,8 +3719,62 @@ function finishCalibration() {
   const value = document.getElementById('judge-offset-value');
   if (value) value.textContent = offset + ' ms';
 
-  if (feedback) feedback.textContent = '';
+  const result = document.getElementById('calibrate-result');
   if (result) {
-    result.textContent = `平均偏差 ${avg.toFixed(0)}ms → 判定偏移已设为 ${offset}ms`;
+    const dir = offset < 0 ? '判定延后' : offset > 0 ? '判定提前' : '无需调整';
+    result.innerHTML =
+      '采样 ' + sampleCount + ' 次，平均偏差 <b>' + deviation.toFixed(0) + ' ms</b><br>' +
+      '判定偏移已设为 <b>' + offset + ' ms</b>（' + dir + '）';
+  }
+  console.log('[校准] 完成：偏移 ' + offset + 'ms，平均偏差 ' + deviation.toFixed(1) + 'ms，采样 ' + sampleCount + ' 次');
+}
+
+/**
+ * 自动检测音频输出延迟。
+ * 用 WebAudio 报告的 baseLatency + outputLatency 估算，
+ * 不需要玩家动手，适合第一次使用时快速取近似值。
+ */
+function runAutoCalibration() {
+  const result = document.getElementById('calibrate-result');
+  const feedback = document.getElementById('calibrate-feedback');
+
+  try {
+    if (!audioCtx) {
+      calibrating = false;
+      if (result) result.textContent = '音频未初始化，请稍后再试';
+      return;
+    }
+
+    const base = (audioCtx.baseLatency || 0) * 1000;
+    const output = (audioCtx.outputLatency || 0) * 1000;
+
+    let total = base + output;
+    if (total < 5) total = 30;   // 兜底经验值
+
+    // 打 3 个脉冲音确认能听到
+    for (let i = 0; i < 3; i++) {
+      setTimeout(() => {
+        if (typeof blip === 'function') blip(1000, 0.08, 0.4, 'sine');
+      }, i * 300);
+    }
+
+    const displayMs = 16;   // 假设一帧显示延迟
+    const suggested = Math.round(constrain(-(total + displayMs), -300, 300));
+
+    setTimeout(() => {
+      calibrating = false;
+      if (feedback) feedback.textContent = '';
+      if (result) {
+        result.innerHTML =
+          '浏览器报告的音频延迟：<b>' + total.toFixed(0) + ' ms</b><br>' +
+          '（基础 ' + base.toFixed(0) + 'ms + 输出 ' + output.toFixed(0) + 'ms）<br>' +
+          '建议判定偏移：<b>' + suggested + ' ms</b><br>' +
+          '<span class="calib-hint">自动值只是参考，追求精准请用「手动打拍」。</span>';
+      }
+    }, 1200);
+  } catch (e) {
+    calibrating = false;
+    console.error('[校准] 自动检测失败：', e);
+    if (result) result.textContent = '自动检测失败：' + (e.message || e);
   }
 }

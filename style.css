@@ -1028,17 +1028,31 @@ input[type="range"]::-moz-range-thumb {
    -------------------------------------------------------------------------- */
 #tut-countdown {
   position: fixed;
-  top: 42%;
+  /* 和圆盘中心对齐（game.js 里 centerY = height * 0.55） */
+  top: 55%;
   left: 50%;
   transform: translate(-50%, -50%);
   z-index: 9;
   color: var(--hold);
-  font-size: 120px;
+  font-size: 140px;
   font-weight: 900;
   line-height: 1;
-  text-shadow: 0 0 40px rgba(255, 213, 74, 0.7);
+  /* 多重描边 + 光晕：保证任何背景下都清楚 */
+  text-shadow:
+    0 0 40px rgba(255, 213, 74, 0.85),
+    0 0 90px rgba(255, 213, 74, 0.45),
+    0 6px 24px rgba(0, 0, 0, 0.9);
+  -webkit-text-stroke: 3px rgba(0, 0, 0, 0.55);
+  paint-order: stroke fill;
   pointer-events: none;
   font-variant-numeric: tabular-nums;
+}
+
+/* 教程倒计时显示期间，把 combo 挪开避免叠在数字上 */
+body.counting-down #combo-box {
+  top: 72%;
+  opacity: 0.35;
+  transition: all 0.2s ease;
 }
 
 /* --------------------------------------------------------------------------
@@ -1288,4 +1302,37 @@ input[type="range"]::-moz-range-thumb {
   border: 1px solid var(--divider);
   color: var(--text);
   backdrop-filter: blur(6px);
+}
+
+
+/* --------------------------------------------------------------------------
+   延迟校准：两个按钮并排
+   -------------------------------------------------------------------------- */
+.calib-buttons {
+  display: flex;
+  gap: 10px;
+  margin: 12px 0;
+}
+
+.calib-buttons button {
+  flex: 1;
+  margin: 0;
+}
+
+#btn-calibrate-auto {
+  background: transparent;
+  border: 1px solid var(--cyan-soft);
+  color: var(--cyan);
+  opacity: 0.9;
+}
+
+#btn-calibrate-auto:hover {
+  background: rgba(0, 212, 255, 0.1);
+  filter: brightness(1.2);
+}
+
+.calib-hint {
+  color: var(--subtext);
+  font-size: 12px;
+  opacity: 0.75;
 }

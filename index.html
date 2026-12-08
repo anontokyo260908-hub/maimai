@@ -151,8 +151,14 @@
       <!-- ===== 校准 ===== -->
       <div class="settings-group">
         <h3 class="group-title">延迟校准</h3>
-        <p class="calibrate-tip">跟随鼓点按空格（或点击下方方框），系统会算出你的判定偏差，自动填入上面的判定偏移。</p>
-        <button id="btn-calibrate">开始测试</button>
+        <p class="calibrate-tip">
+          播放一段节拍音轨，跟着鼓点打拍，系统会算出你的判定偏差。<br>
+          <b>空格 / 点击方框 / 捏合手势</b> 三种方式都可以。
+        </p>
+        <div class="calib-buttons">
+          <button id="btn-calibrate">手动打拍（推荐）</button>
+          <button id="btn-calibrate-auto">自动检测</button>
+        </div>
         <div id="beat-indicator"></div>
         <div id="calibrate-feedback"></div>
         <div id="calibrate-result"></div>
