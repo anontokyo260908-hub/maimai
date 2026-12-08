@@ -125,9 +125,19 @@
         </div>
         <p class="setting-hint">
           只影响「什么时候算命中」，不影响音符位置。<br>
-          <b>总是判晚</b>（我明明按准了却显示 GOOD/MISS）→ 往<b>正</b>调；<br>
-          <b>总是判早</b>（没按到就 PERFECT）→ 往<b>负</b>调。
+          <b>总是判晚</b> → 往<b>正</b>调；<b>总是判早</b> → 往<b>负</b>调。
         </p>
+
+        <!-- 校准（并入手感模块） -->
+        <div class="calib-inline">
+          <div class="calib-inline-head">
+            <span class="calib-inline-title">自动测偏移</span>
+            <span class="calib-inline-sub">跟着节拍打，算出你的判定偏差</span>
+          </div>
+          <button id="btn-calibrate" class="calib-inline-btn">开始校准</button>
+          <div id="calibrate-feedback"></div>
+          <div id="calibrate-result"></div>
+        </div>
       </div>
 
       <!-- ===== 谱面 ===== -->
@@ -184,22 +194,6 @@
 
         <button id="btn-test-sound">试听判定音</button>
         <div id="sound-test-status"></div>
-      </div>
-
-      <!-- ===== 校准 ===== -->
-      <div class="settings-group">
-        <h3 class="group-title"><span class="group-icon">◷</span>延迟校准</h3>
-        <p class="calibrate-tip">
-          播放一段节拍音轨，跟着鼓点打拍，系统会算出你的判定偏差。<br>
-          <b>空格 / 点击方框 / 捏合手势</b> 三种方式都可以。
-        </p>
-        <div class="calib-buttons">
-          <button id="btn-calibrate">手动打拍（推荐）</button>
-          <button id="btn-calibrate-auto">自动检测</button>
-        </div>
-        <div id="beat-indicator"></div>
-        <div id="calibrate-feedback"></div>
-        <div id="calibrate-result"></div>
       </div>
 
       </div>

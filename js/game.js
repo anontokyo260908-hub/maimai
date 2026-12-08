@@ -3487,11 +3487,6 @@ function bindSettingsUI() {
   const calibBtn = document.getElementById('btn-calibrate');
   if (calibBtn) calibBtn.addEventListener('click', () => startCalibration('manual'));
 
-  const calibAutoBtn = document.getElementById('btn-calibrate-auto');
-  if (calibAutoBtn) calibAutoBtn.addEventListener('click', () => startCalibration('auto'));
-
-  const beatBox = document.getElementById('beat-indicator');
-  if (beatBox) beatBox.addEventListener('click', () => { if (calibrating) tapCalibration(0); });
 
   // 谱面选择已移到「开始游戏」的选曲页（见 openSongSelect）
 
@@ -3669,16 +3664,24 @@ let calibLastTapWall = 0;
 // 节拍音轨参数
 const CALIB_BPM = 120;
 const CALIB_INTERVAL = 60000 / CALIB_BPM;   // 500ms
-const CALIB_BEATS = 20;                     // 20 拍，约 10 秒
+// 总拍数：必须是 4 的倍数，保证「嗒嗒嗒咚」的完整循环。
+// 16 拍 = 4 个重音，每个重音前 3 个轻拍，结构统一。
+const CALIB_BEATS = 16;
 const CALIB_PREPARE_MS = 2000;              // 2 秒预备
 const CALIB_COUNTDOWN_MS = 3000;            // 3-2-1 倒计时 3 秒
 
 // 重音在哪些拍上出现。
-// 关键：从【轻拍】开始 —— 前 4 拍是轻拍（嗒嗒嗒嗒），第 4 拍才是第一个重音。
-// 这样玩家先听到稳定的「嗒嗒嗒」，再等到那个「咚」，不会一上来就懵。
-// 判定方式：beatsSinceStart % 4 === 0 且 beatsSinceStart > 0
+//
+// 统一结构：每 4 拍一个循环，第 4 拍是重音。
+//   beat 0,1,2 → 嗒嗒嗒
+//   beat 3     → 咚   ← 重音
+//   beat 4,5,6 → 嗒嗒嗒
+//   beat 7     → 咚   ← 重音
+//   ...
+// 也就是「重音永远在一个循环的最后一拍」，
+// 每个重音前面都是整齐的 3 个轻拍，不会有「第一个多一个」的错乱。
 function isCalibAccentBeat(beatIndex) {
-  return beatIndex > 0 && beatIndex % 4 === 0;
+  return beatIndex % 4 === 3;
 }
 
 /**
@@ -3715,15 +3718,6 @@ function startCalibration(mode) {
 
   const feedback = document.getElementById('calibrate-feedback');
   const result = document.getElementById('calibrate-result');
-  const beatBox = document.getElementById('beat-indicator');
-  if (beatBox) beatBox.innerHTML = '';
-
-  if (calibMode === 'auto') {
-    if (feedback) feedback.textContent = '正在自动检测…';
-    if (result) result.textContent = '';
-    runAutoCalibration();
-    return;
-  }
 
   if (feedback) feedback.textContent = '准备…';
   if (result) {
@@ -3878,13 +3872,12 @@ function drawCalibrationHands() {
     const totalMs = CALIB_BEATS * CALIB_INTERVAL;
     const curBeatNow = Math.floor(elapsed / CALIB_INTERVAL);
 
-    // 第一个重音在第 4 拍，所以从 accentIndex=1 开始找
+    // 第 ai 个重音发生在 (ai * 4 + 3) 拍
+    // 例：ai=0 → 第 3 拍，ai=1 → 第 7 拍
     const curAccent = Math.floor(curBeatNow / 4);
 
     for (let ai = curAccent; ai <= curAccent + 1; ai++) {
-      // 重音索引 0 不存在（第 0~3 拍是轻拍），从 1 开始
-      if (ai < 1) continue;
-      const accentTime = ai * accentInterval;
+      const accentTime = (ai * 4 + 3) * CALIB_INTERVAL;
       if (accentTime >= totalMs) continue;
 
       const dt = elapsed - accentTime;
@@ -3973,7 +3966,6 @@ function updateCalibration() {
   checkCalibGesture();
 
   const now = millis();
-  const beatBox = document.getElementById('beat-indicator');
   const feedback = document.getElementById('calibrate-feedback');
   const result = document.getElementById('calibrate-result');
 
@@ -4000,6 +3992,14 @@ function updateCalibration() {
   const elapsed = now - calibStartWall;
   const totalMs = CALIB_BEATS * CALIB_INTERVAL;
 
+  // 最后一个重音在第 (CALIB_BEATS - 1) 拍。
+  // 过了这个重音的判定窗口就结束，不再让玩家干等。
+  const lastAccentTime = (CALIB_BEATS - 1) * CALIB_INTERVAL;
+  if (elapsed > lastAccentTime + CALIB_INTERVAL) {
+    finishCalibration();
+    return;
+  }
+
   if (elapsed >= totalMs) {
     finishCalibration();
     return;
@@ -4015,16 +4015,6 @@ function updateCalibration() {
     playCalibBeat(isCalibAccentBeat(beatNow));
 
     // 进度点：只标重音
-    if (beatBox) {
-      const dots = [];
-      const totalAccents = Math.floor(CALIB_BEATS / 4);
-      const curAccent = Math.floor(beatNow / 4);
-      for (let i = 0; i < totalAccents; i++) {
-        const cls = i < curAccent ? 'done' : (i === curAccent ? 'on' : '');
-        dots.push('<span class="beat-dot ' + cls + '"></span>');
-      }
-      beatBox.innerHTML = dots.join('');
-    }
   }
 
   // 提示文字
@@ -4152,8 +4142,7 @@ function tapCalibration(latencyComp) {
 
   // 最近的拍
   const beatIdx = Math.round(elapsed / CALIB_INTERVAL);
-  const totalMs = CALIB_BEATS * CALIB_INTERVAL;
-  if (beatIdx < 0 || beatIdx * CALIB_INTERVAL >= totalMs) return;
+  if (beatIdx < 0 || beatIdx >= CALIB_BEATS) return;
 
   // 只接受重音拍上的打拍（第 4、8、12、16 拍）
   if (!isCalibAccentBeat(beatIdx)) return;
@@ -4183,9 +4172,6 @@ function finishCalibration() {
   calibrating = false;
   setCalibCountdown('');
   endCalibrationUI();
-
-  const beatBox = document.getElementById('beat-indicator');
-  if (beatBox) beatBox.innerHTML = '';
 
   const result = document.getElementById('calibrate-result');
   const feedback = document.getElementById('calibrate-feedback');
@@ -4263,54 +4249,3 @@ function applyCalibrationResult(offset, deviation, sampleCount) {
   console.log('[校准] 完成：偏移 ' + offset + 'ms，平均偏差 ' + deviation.toFixed(1) + 'ms，采样 ' + sampleCount + ' 次');
 }
 
-/**
- * 自动检测音频输出延迟。
- * 用 WebAudio 报告的 baseLatency + outputLatency 估算，
- * 不需要玩家动手，适合第一次使用时快速取近似值。
- */
-function runAutoCalibration() {
-  const result = document.getElementById('calibrate-result');
-  const feedback = document.getElementById('calibrate-feedback');
-
-  try {
-    if (!audioCtx) {
-      calibrating = false;
-      endCalibrationUI();
-      if (result) result.textContent = '音频未初始化，请稍后再试';
-      return;
-    }
-
-    const base = (audioCtx.baseLatency || 0) * 1000;
-    const output = (audioCtx.outputLatency || 0) * 1000;
-
-    let total = base + output;
-    if (total < 5) total = 30;   // 兜底经验值
-
-    // 打 3 个脉冲音确认能听到
-    for (let i = 0; i < 3; i++) {
-      setTimeout(() => {
-        if (typeof blip === 'function') blip(1000, 0.08, 0.4, 'sine');
-      }, i * 300);
-    }
-
-    const displayMs = 16;   // 假设一帧显示延迟
-    const suggested = Math.round(constrain(-(total + displayMs), -300, 300));
-
-    setTimeout(() => {
-      calibrating = false;
-      endCalibrationUI();
-      if (feedback) feedback.textContent = '';
-      if (result) {
-        result.innerHTML =
-          '浏览器报告的音频延迟：<b>' + total.toFixed(0) + ' ms</b><br>' +
-          '（基础 ' + base.toFixed(0) + 'ms + 输出 ' + output.toFixed(0) + 'ms）<br>' +
-          '建议判定偏移：<b>' + suggested + ' ms</b><br>' +
-          '<span class="calib-hint">自动值只是参考，追求精准请用「手动打拍」。</span>';
-      }
-    }, 1200);
-  } catch (e) {
-    calibrating = false;
-    console.error('[校准] 自动检测失败：', e);
-    if (result) result.textContent = '自动检测失败：' + (e.message || e);
-  }
-}

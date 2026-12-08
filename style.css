@@ -406,14 +406,7 @@ input[type="range"]::-moz-range-thumb {
 }
 
 /* 鼓点指示器占位（后续 JS 在这里显示鼓点） */
-#beat-indicator {
-  height: 80px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 12px;
-  background: rgba(255, 255, 255, 0.04);
-}
+
 
 /* 反馈文字（快 / 慢） */
 #calibrate-feedback {
@@ -1209,9 +1202,7 @@ body.counting-down #combo-box {
 /* --------------------------------------------------------------------------
    延迟校准：节拍指示点
    -------------------------------------------------------------------------- */
-#beat-indicator {
-  gap: 10px;
-}
+
 
 .beat-dot {
   width: 12px;
@@ -1314,40 +1305,6 @@ body.counting-down #combo-box {
 
 
 /* --------------------------------------------------------------------------
-   延迟校准：两个按钮并排
-   -------------------------------------------------------------------------- */
-.calib-buttons {
-  display: flex;
-  gap: 10px;
-  margin: 12px 0;
-}
-
-.calib-buttons button {
-  flex: 1;
-  margin: 0;
-}
-
-#btn-calibrate-auto {
-  background: transparent;
-  border: 1px solid var(--cyan-soft);
-  color: var(--cyan);
-  opacity: 0.9;
-}
-
-#btn-calibrate-auto:hover {
-  background: rgba(0, 212, 255, 0.1);
-  filter: brightness(1.2);
-}
-
-.calib-hint {
-  color: var(--subtext);
-  font-size: 12px;
-  opacity: 0.75;
-}
-
-
-
-/* --------------------------------------------------------------------------
    设置面板：卡片式双列布局
    -------------------------------------------------------------------------- */
 .settings-grid {
@@ -1355,11 +1312,6 @@ body.counting-down #combo-box {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
   margin-top: 18px;
-}
-
-/* 延迟校准占整行（内容较多） */
-.settings-grid > .settings-group:last-child {
-  grid-column: 1 / -1;
 }
 
 /* 窄屏单列 */
@@ -1576,8 +1528,6 @@ body.counting-down #combo-box {
   filter: brightness(1.12);
 }
 
-
-
 /* --------------------------------------------------------------------------
    校准模式：取景框在左，面板在右，互不遮挡
    --------------------------------------------------------------------------
@@ -1690,5 +1640,99 @@ body.calibrating-mode #hud {
   100% {
     opacity: 1;
     transform: translate(-50%, -50%) scale(1);
+  }
+}
+
+
+/* --------------------------------------------------------------------------
+   设置布局重排
+   --------------------------------------------------------------------------
+   手感模块内容最多（流速 + 偏移 + 校准），让它独占整行。
+   其余三个模块两列排布。
+   -------------------------------------------------------------------------- */
+.settings-grid > .settings-group:first-child {
+  /* 手感：半宽（和音量对称） */
+  grid-column: span 1;
+}
+
+/* 画面模块缩小（只有一个滑杆） */
+.settings-grid > .settings-group:nth-child(3) {
+  grid-column: span 1;
+}
+
+/* ---- 手感模块里的内联校准 ---- */
+.calib-inline {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid rgba(0, 212, 255, 0.16);
+}
+
+.calib-inline-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+
+.calib-inline-title {
+  color: var(--cyan);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 1px;
+}
+
+.calib-inline-sub {
+  color: var(--subtext);
+  font-size: 12px;
+  opacity: 0.75;
+}
+
+.calib-inline-btn {
+  width: 100%;
+  padding: 10px 16px;
+  border-radius: 10px;
+  background: rgba(0, 212, 255, 0.1);
+  border: 1px solid rgba(0, 212, 255, 0.4);
+  color: var(--cyan);
+  font-size: 14px;
+  letter-spacing: 2px;
+  transition: all 0.16s ease;
+}
+
+.calib-inline-btn:hover {
+  background: rgba(0, 212, 255, 0.18);
+  border-color: var(--cyan);
+  filter: brightness(1.15);
+}
+
+/* 校准结果文字 */
+#calibrate-feedback {
+  color: var(--hold);
+  font-size: 13px;
+  text-align: center;
+  margin-top: 8px;
+  min-height: 18px;
+}
+
+#calibrate-result {
+  color: var(--subtext);
+  font-size: 12px;
+  line-height: 1.7;
+  text-align: center;
+  margin-top: 6px;
+}
+
+#calibrate-result b {
+  color: var(--cyan);
+}
+
+/* 节拍指示点 */
+
+/* 窄屏：全部单列 */
+@media (max-width: 720px) {
+  .settings-grid > .settings-group:first-child,
+  .settings-grid > .settings-group:nth-child(3) {
+    grid-column: span 1;
   }
 }
