@@ -3669,8 +3669,17 @@ let calibLastTapWall = 0;
 // 节拍音轨参数
 const CALIB_BPM = 120;
 const CALIB_INTERVAL = 60000 / CALIB_BPM;   // 500ms
-const CALIB_BEATS = 16;                     // 16 拍，约 8 秒
-const CALIB_PREPARE_MS = 2000;              // 2 秒预备（来得及准备）
+const CALIB_BEATS = 20;                     // 20 拍，约 10 秒
+const CALIB_PREPARE_MS = 2000;              // 2 秒预备
+const CALIB_COUNTDOWN_MS = 3000;            // 3-2-1 倒计时 3 秒
+
+// 重音在哪些拍上出现。
+// 关键：从【轻拍】开始 —— 前 4 拍是轻拍（嗒嗒嗒嗒），第 4 拍才是第一个重音。
+// 这样玩家先听到稳定的「嗒嗒嗒」，再等到那个「咚」，不会一上来就懵。
+// 判定方式：beatsSinceStart % 4 === 0 且 beatsSinceStart > 0
+function isCalibAccentBeat(beatIndex) {
+  return beatIndex > 0 && beatIndex % 4 === 0;
+}
 
 /**
  * 开始校准。
@@ -3698,9 +3707,11 @@ function startCalibration(mode) {
   calibMode = mode || 'manual';
   calibLastBeat = -1;
   calibTaps = [];
-  calibStartWall = millis() + CALIB_PREPARE_MS;
+  // 倒计时结束后才是第 0 拍
+  calibStartWall = millis() + CALIB_COUNTDOWN_MS;
   calibLastTapWall = 0;
   calibLastPinchState = false;
+  calibCountdownShown = -1;
 
   const feedback = document.getElementById('calibrate-feedback');
   const result = document.getElementById('calibrate-result');
@@ -3717,6 +3728,29 @@ function startCalibration(mode) {
   if (feedback) feedback.textContent = '准备…';
   if (result) {
     result.textContent = '跟着鼓点按 空格 / 点击方框 / 捏合手势（三种都可以）';
+  }
+}
+
+// 倒计时显示状态
+let calibCountdownShown = -1;
+
+/** 显示/隐藏倒计时数字（复用游戏里的 #tut-countdown，样式一致） */
+function setCalibCountdown(text) {
+  let box = document.getElementById('calib-countdown');
+  if (!box) {
+    // 动态创建，避免改 HTML
+    box = document.createElement('div');
+    box.id = 'calib-countdown';
+    box.className = 'calib-countdown';
+    (document.getElementById('game') || document.body).appendChild(box);
+  }
+  box.textContent = text;
+  box.style.display = text ? 'block' : 'none';
+  // 每次显示都重放一次缩放动画
+  if (text) {
+    box.classList.remove('pop');
+    void box.offsetWidth;
+    box.classList.add('pop');
   }
 }
 
@@ -3838,14 +3872,18 @@ function drawCalibrationHands() {
     // 重音间隔 = 4 拍 = 2000ms
     const accentInterval = CALIB_INTERVAL * 4;
 
-    // 提前量 = 整个重音间隔，这样音符刚好在上一个消失时下一个出现，没有空档
-    const LEAD = accentInterval;   // 2000ms
+    // 提前量 = 整个重音间隔，音符连续不断
+    const LEAD = accentInterval;
 
     const totalMs = CALIB_BEATS * CALIB_INTERVAL;
-    const curAccent = Math.floor(elapsed / accentInterval);
+    const curBeatNow = Math.floor(elapsed / CALIB_INTERVAL);
 
-    // 画当前和下一个重音的音符
+    // 第一个重音在第 4 拍，所以从 accentIndex=1 开始找
+    const curAccent = Math.floor(curBeatNow / 4);
+
     for (let ai = curAccent; ai <= curAccent + 1; ai++) {
+      // 重音索引 0 不存在（第 0~3 拍是轻拍），从 1 开始
+      if (ai < 1) continue;
       const accentTime = ai * accentInterval;
       if (accentTime >= totalMs) continue;
 
@@ -3885,7 +3923,7 @@ function drawCalibrationHands() {
     const beatPhase = (elapsed % CALIB_INTERVAL) / CALIB_INTERVAL;
     if (beatPhase < 0.14) {
       const amt = 1 - beatPhase / 0.14;
-      const accentNow = (Math.floor(elapsed / CALIB_INTERVAL) % 4 === 0);
+      const accentNow = isCalibAccentBeat(Math.floor(elapsed / CALIB_INTERVAL));
       noFill();
       stroke(color(255, 213, 74, (accentNow ? 170 : 60) * amt));
       strokeWeight(accentNow ? 4 : 2);
@@ -3927,6 +3965,7 @@ function drawCalibrationHands() {
 
 /** 每帧推进校准节拍 */
 /** 每帧推进校准节拍 */
+/** 每帧推进校准节拍 */
 function updateCalibration() {
   if (!calibrating || calibMode !== 'manual') return;
 
@@ -3938,10 +3977,24 @@ function updateCalibration() {
   const feedback = document.getElementById('calibrate-feedback');
   const result = document.getElementById('calibrate-result');
 
-  if (now < calibStartWall) {
-    const left = Math.ceil((calibStartWall - now) / 1000);
-    if (feedback) feedback.textContent = '准备… ' + left;
+  // ---------- 3-2-1 倒计时 ----------
+  const countdownLeft = calibStartWall - now;
+  if (countdownLeft > 0) {
+    const num = Math.ceil(countdownLeft / 1000);
+    if (num !== calibCountdownShown && num >= 1 && num <= 3) {
+      calibCountdownShown = num;
+      setCalibCountdown(String(num));
+      // 倒数音：和游戏中一致的提示音
+      if (typeof blip === 'function') blip(880, 0.08, 0.30, 'sine');
+    }
+    if (feedback) feedback.textContent = '准备…';
     return;
+  }
+
+  // 倒计时刚结束的那一瞬间清掉数字
+  if (calibCountdownShown !== 0) {
+    calibCountdownShown = 0;
+    setCalibCountdown('');
   }
 
   const elapsed = now - calibStartWall;
@@ -3952,20 +4005,20 @@ function updateCalibration() {
     return;
   }
 
-  // ---- 每拍推进 ----
+  // ---------- 每拍推进 ----------
   const beatNow = Math.floor(elapsed / CALIB_INTERVAL);
 
   if (beatNow !== calibLastBeat) {
     calibLastBeat = beatNow;
-    // 每 4 拍重音，其余弱拍
-    playCalibBeat(beatNow % 4 === 0);
 
-    // 进度点：只在重音标一个（4 个点），和音符对应
+    // 第 0~3 拍是轻拍，第 4 拍才有第一个重音
+    playCalibBeat(isCalibAccentBeat(beatNow));
+
+    // 进度点：只标重音
     if (beatBox) {
-      const accentInterval = 4;   // 每 4 拍一个重音
-      const totalAccents = Math.floor(CALIB_BEATS / accentInterval);
-      const curAccent = Math.floor(beatNow / accentInterval);
       const dots = [];
+      const totalAccents = Math.floor(CALIB_BEATS / 4);
+      const curAccent = Math.floor(beatNow / 4);
       for (let i = 0; i < totalAccents; i++) {
         const cls = i < curAccent ? 'done' : (i === curAccent ? 'on' : '');
         dots.push('<span class="beat-dot ' + cls + '"></span>');
@@ -3974,11 +4027,17 @@ function updateCalibration() {
     }
   }
 
-  // 进度提示
+  // 提示文字
   if (feedback && now - calibLastTapWall > 300) {
-    const remain = Math.max(1, CALIB_BEATS - beatNow);
-    if (result) result.textContent =
-      '等圆环压到判定线时打拍　已采样 ' + calibTaps.length + ' 次';
+    const firstAccentBeat = 4;
+    const beatsToAccent = firstAccentBeat - beatNow;
+    if (result) {
+      if (beatsToAccent > 0) {
+        result.textContent = '听好节奏… 第 ' + beatsToAccent + ' 拍后是第一个重音';
+      } else {
+        result.textContent = '圆环压到判定线时打拍　已采样 ' + calibTaps.length + ' 次';
+      }
+    }
   }
 }
 
@@ -4091,19 +4150,18 @@ function tapCalibration(latencyComp) {
   const elapsed = now - calibStartWall - (latencyComp || 0);
   if (elapsed < 0) return;
 
-  // 重音间隔 = 4 拍
-  const accentInterval = CALIB_INTERVAL * 4;
-
-  // 最近的重音拍
-  const accentIdx = Math.round(elapsed / accentInterval);
-  const accentTime = accentIdx * accentInterval;
-
+  // 最近的拍
+  const beatIdx = Math.round(elapsed / CALIB_INTERVAL);
   const totalMs = CALIB_BEATS * CALIB_INTERVAL;
-  if (accentTime < 0 || accentTime >= totalMs) return;
+  if (beatIdx < 0 || beatIdx * CALIB_INTERVAL >= totalMs) return;
 
-  const delta = elapsed - accentTime;   // >0 打晚，<0 打早
+  // 只接受重音拍上的打拍（第 4、8、12、16 拍）
+  if (!isCalibAccentBeat(beatIdx)) return;
 
-  // 偏离重音超过半拍（250ms）→ 不是在对重音打，忽略
+  const beatTime = beatIdx * CALIB_INTERVAL;
+  const delta = elapsed - beatTime;   // >0 打晚，<0 打早
+
+  // 偏离超过半拍 → 跟丢了，忽略
   if (abs(delta) > CALIB_INTERVAL / 2) return;
 
   calibTaps.push(delta);
@@ -4123,6 +4181,7 @@ function tapCalibration(latencyComp) {
 /** 手动校准结算 */
 function finishCalibration() {
   calibrating = false;
+  setCalibCountdown('');
   endCalibrationUI();
 
   const beatBox = document.getElementById('beat-indicator');
