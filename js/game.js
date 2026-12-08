@@ -30,6 +30,11 @@ const ROTATION_OFFSET = -Math.PI / 8; // 判定圈整体旋转（-22.5°）
 //     原版 maimai 的 PERFECT 大约 ±60ms，这里放宽到 ±110ms
 //     因为手势识别本身有延迟，太严会全是 MISS。
 const JUDGE_WINDOWS = { perfect: 110, great: 190, good: 260 };
+
+// 命中窗口：比 GOOD 宽一些，给「看到音符进圈就捏」留容错。
+// 这个值必须和 findJudgeTarget / updateNotes 的 miss 判定保持一致，
+// 否则会出现「提前捏合已经打中了，但音符到 GOOD 窗口就被判 miss」的矛盾。
+const HIT_WINDOW = JUDGE_WINDOWS.good * 1.6;   // ≈ 416ms
 const JUDGE_COLORS = {
   perfect: '#ff3b6b', // 红
   great: '#ffd54a',   // 黄
@@ -1348,7 +1353,7 @@ function updateNotes(now) {
         applyMiss(n);
         continue;
       }
-      if (!n.grayed && judgeNow > n.hitTime + JUDGE_WINDOWS.good) {
+      if (!n.grayed && judgeNow > n.hitTime + HIT_WINDOW) {
         n.grayed = true;                          // 头部过窗没接住 → 变灰
       }
       continue;
@@ -1364,7 +1369,9 @@ function updateNotes(now) {
       continue;
     }
 
-    if (!n.judged && judgeNow > n.hitTime + JUDGE_WINDOWS.good) {
+    // 用统一的 HIT_WINDOW，和 findJudgeTarget 保持一致。
+    // 否则会出现「玩家提前捏合刚打中，但音符过 GOOD 窗口就被判 miss」。
+    if (!n.judged && judgeNow > n.hitTime + HIT_WINDOW) {
       applyMiss(n);
     }
   }
@@ -2244,35 +2251,25 @@ function drawHandIndicators(opts) {
     circle(w.x, w.y, 44);
     fill(pinching ? color(255, 213, 74, 190) : color(0, 212, 255, 150));
     circle(w.x, w.y, 26);
-    // ---------- ③ 指尖小点 ----------
-    // 只画三个关键指尖，全画 21 个点会太乱
-    const tipIdx = [4, 8, 12];
-    const tipNames = ['拇', '食', '中'];
-    for (let k = 0; k < tipIdx.length; k++) {
-      const tp = hand.points[tipIdx[k]];
-      if (!tp || !Number.isFinite(tp.x) || !Number.isFinite(tp.y)) continue;
-      noStroke();
-      // 食指尖高亮（最常用）
-      fill(tipIdx[k] === 8 ? color(0, 212, 255, 200) : color(255, 255, 255, 110));
-      circle(tp.x, tp.y, tipIdx[k] === 8 ? 9 : 6);
 
-      // 指尖到腕的细引导线（只画食指，避免杂乱）
-      if (tipIdx[k] === 8) {
-        stroke(color(0, 212, 255, 70));
-        strokeWeight(1);
-        line(w.x, w.y, tp.x, tp.y);
-        noStroke();
-      }
-    }
+    // 十字准心：让「判定点到底在哪」一目了然
+    stroke(pinching ? color(255, 255, 255, 220) : color(255, 255, 255, 170));
+    strokeWeight(1.5);
+    line(w.x - 14, w.y, w.x + 14, w.y);
+    line(w.x, w.y - 14, w.x, w.y + 14);
 
-    // ---------- ④ 状态文字 ----------
-    // 位置固定在腕点下方，避免和判定点重叠
-    const labelY = w.y + 44;
-
-    // 判断这只手是否正在拖动星星。
-    // slide 判定的核心是「指尖指到星星」，所以这里检测：
-    // 有没有一个 slide 音符正处于 grabbed 状态、而且它的位置离这只手的指尖很近。
-    const isSliding = (() => {
+    // 判定范围：一圈虚线感的淡环，表示「在这个范围内就算对准」
+    noFill();
+    stroke(pinching ? color(255, 213, 74, 70) : color(0, 212, 255, 55));
+    strokeWeight(1);
+    circle(w.x, w.y, triggerRadius() * 2);
+    // ---------- ③ 指尖：只在拖动星星时显示 ----------
+    //
+    // 平时【不画】指尖小点。
+    // 原因：tap/hold 的判定点是腕点，如果旁边还飘着几个指尖小点，
+    // 玩家会误以为那些小点才是判定位置，瞄着它们捏反而判到隔壁格。
+    // 只有星星（手指指过去）才需要看到指尖，所以那时才画。
+    const isSlidingNow = (() => {
       if (typeof notes === 'undefined' || !Array.isArray(notes)) return false;
       const tips = [hand.points[4], hand.points[8], hand.points[12]]
         .filter((pt) => pt && Number.isFinite(pt.x) && Number.isFinite(pt.y));
@@ -2286,6 +2283,24 @@ function drawHandIndicators(opts) {
       }
       return false;
     })();
+
+    if (isSlidingNow) {
+      const tipIdx = [4, 8, 12];
+      for (let k = 0; k < tipIdx.length; k++) {
+        const tp = hand.points[tipIdx[k]];
+        if (!tp || !Number.isFinite(tp.x) || !Number.isFinite(tp.y)) continue;
+        noStroke();
+        fill(tipIdx[k] === 8 ? color(0, 212, 255, 200) : color(255, 255, 255, 110));
+        circle(tp.x, tp.y, tipIdx[k] === 8 ? 9 : 6);
+      }
+    }
+
+    // ---------- ④ 状态文字 ----------
+    // 位置固定在腕点下方，避免和判定点重叠
+    const labelY = w.y + 44;
+
+    // 判断这只手是否正在拖动星星（上面已经算过，复用）
+    const isSliding = isSlidingNow;
 
     // 状态优先级：滑动 > 捏合 > 张开
     let stateText;
@@ -2367,33 +2382,24 @@ function drawDebug() {
 }
 
 /**
- * 取「手的判定点」——用指尖而不是手腕。
+ * 取「手的判定锚点」。
  *
- * 为什么用指尖：
- *   · 玩家做捏合动作时，真正「点到」判定点的是指尖，不是手腕
- *   · 手腕在手掌后方，离判定点还有一段距离，容易判偏
- *   · 星星的滑动判定本来就用指尖，统一起来手感一致
+ * 【捏合类音符 → 腕点(0)】
+ *   tap / hold / touch 都用腕点判定。
+ *   原因：屏幕上画给玩家看的那个大圆圈就是腕点，
+ *   玩家瞄着它捏，判定就必须也在它身上，否则会判到隔壁格。
+ *   （曾经改成指尖，结果命中率极差，已回退。）
  *
- * 取食指、中指、拇指三个指尖里「离目标最近」的那个。
- * 传入 targetX/targetY 时返回最近指尖；不传则优先食指。
+ * 【星星 → 指尖】
+ *   星星走的是「手指指过去」的路线，不需要这个函数，
+ *   直接用 hand.points[4/8/12]，见 checkSlideSwipes。
+ *
+ * 所以这里统一返回腕点；指尖数据由 stars 那条链路自己取。
  */
-function handJudgePoint(hand, targetX, targetY) {
-  const tips = [hand.points[8], hand.points[12], hand.points[4]]
-    .filter((pt) => pt && Number.isFinite(pt.x) && Number.isFinite(pt.y));
-  if (!tips.length) {
-    // 兜底：指尖数据异常时退回手腕
-    const w = hand.points[0];
-    return (w && Number.isFinite(w.x)) ? w : null;
-  }
-  if (targetX === undefined || targetY === undefined) return tips[0];
-
-  let best = tips[0];
-  let bestD = Infinity;
-  for (const tip of tips) {
-    const d = dist(tip.x, tip.y, targetX, targetY);
-    if (d < bestD) { bestD = d; best = tip; }
-  }
-  return best;
+function judgeAnchor(hand) {
+  const w = hand.points[0];
+  if (w && Number.isFinite(w.x) && Number.isFinite(w.y)) return w;
+  return null;
 }
 
 /**
@@ -2689,12 +2695,12 @@ function checkTouchHits(judgeNow) {
     );
     const hitRadius = TOUCH_OUTER_SIZE * (0.75 + 0.55 * shrinkRatio);
 
-    // 任意一只手盖住触摸点就算（用指尖，和整体判定一致）
+    // 任意一只手盖住触摸点就算（用腕点，和 tap/hold 的判定点一致）
     let hitHand = null;
     for (const hand of hands) {
-      const fp = handJudgePoint(hand, pos.x, pos.y);
-      if (!fp || !Number.isFinite(fp.x) || !Number.isFinite(fp.y)) continue;
-      if (dist(fp.x, fp.y, pos.x, pos.y) <= hitRadius) { hitHand = hand; break; }
+      const w = hand.points[0];
+      if (!w || !Number.isFinite(w.x) || !Number.isFinite(w.y)) continue;
+      if (dist(w.x, w.y, pos.x, pos.y) <= hitRadius) { hitHand = hand; break; }
     }
 
     if (!hitHand) continue;
@@ -2723,12 +2729,12 @@ function reassignHolds() {
     const stillHolding = hands.some((h) => h.id === id && isPinching(h));
     if (stillHolding) continue;
 
-    // 找另一只停在判定点的捏合手
+    // 找另一只停在判定点的捏合手（用腕点，和 tap/hold 判定一致）
     const pos = judgePointPosition(note.targetAngle);
     const alt = hands.find((h) => {
       if (h.id === id || !isPinching(h)) return false;
-      const fp = handJudgePoint(h, pos.x, pos.y);
-      return fp && dist(fp.x, fp.y, pos.x, pos.y) < triggerRadius();
+      const hw = h.points[0];
+      return hw && dist(hw.x, hw.y, pos.x, pos.y) < triggerRadius();
     });
 
     if (alt) {
@@ -2746,16 +2752,23 @@ function reassignHolds() {
  * 所以这里用 judgeToChart() 换算，避免特效画在错误位置。
  */
 function graspStart(hand, judgeNow) {
-  // 判定点用「指尖」而不是手腕（和星星保持一致）
-  const w = hand.points[0];           // 手腕：仅用于空判特效定位
-  const finger = handJudgePoint(hand); // 指尖：判定用
-  const target = findJudgeTarget(finger, judgeNow);
+  // tap / hold 用【腕点】判定。
+  //
+  // 之前一度改成指尖，结果极差：屏幕上手部标识的大圆圈画在腕点，
+  // 玩家自然瞄着那个圈去捏，但系统实际看的是几十像素外的指尖，
+  // 于是经常判到隔壁的判定点上去。
+  //
+  // 结论：捏合类音符一律用腕点 —— 玩家看到的最大那个圈，就是判定点。
+  // （星星是「手指指过去」，那条路线才用指尖，见 checkSlideSwipes。）
+  const w = hand.points[0];
+  if (!w || !Number.isFinite(w.x) || !Number.isFinite(w.y)) return;
+  const target = findJudgeTarget(w, judgeNow);
 
   if (!target) {
     // 没有可判定的音符：找最近判定点画个空判波纹
     let idx = -1;
     let bestDist = Infinity;
-    const probe = finger || w;
+    const probe = w;
     for (let i = 0; i < 8; i++) {
       const pos = judgePointPosition(i);
       const d = dist(probe.x, probe.y, pos.x, pos.y);
@@ -2790,11 +2803,28 @@ function findJudgeTarget(handPos, now) {
     if (n.judged || n.holding) continue;
     // 只吃 tap / hold
     if (n.type !== 'tap' && n.type !== 'hold') continue;
-    if (abs(now - n.hitTime) > JUDGE_WINDOWS.good) continue;
 
-    const pos = notePosition(n, now);
-    const d = dist(handPos.x, handPos.y, pos.x, pos.y);
+    // ---- 距离判定：看「判定点」而不是「音符当前位置」----
+    //
+    // 之前用 notePosition(n, now) 算音符实时位置，
+    // 但音符是沿半径飞过来的，它离判定点越远就越打不中。
+    // 结果：玩家看到音符「进圈了」就捏合（那时还有 300~600ms 才到），
+    // 时间窗还没开，直接判不了 → MISS。
+    //
+    // 现在改成：只要手指在【判定点的白圈范围】内，就算对准了。
+    // 难度完全由「时间差」决定，和距离无关。
+    const jp = judgePointPosition(n.targetAngle);
+    const d = dist(handPos.x, handPos.y, jp.x, jp.y);
     if (d >= triggerRadius()) continue;
+
+    // ---- 时间判定：只由时间差决定等级 ----
+    //
+    // 时间窗取「GOOD 窗口 × 1.6」，约 ±416ms。
+    // 理由：
+    //   · 太窄 → 玩家看到音符进圈就捏，早了 300ms 就判不了（之前的问题）
+    //   · 太宽 → 音符刚在画面边缘出现就捏也能判，乱按也能中
+    // 1.6 倍是折中：正常节奏能打中，瞎按不会得分。
+    if (abs(now - n.hitTime) > HIT_WINDOW) continue;
 
     if (d < bestDist) {
       bestDist = d;
@@ -2804,6 +2834,8 @@ function findJudgeTarget(handPos, now) {
 
   if (!best) return null;
 
+  // ---- 等级：只由时间差决定 ----
+  // 超出 GREAT 窗口的一律算 GOOD（不会被忽略）
   const diff = abs(now - best.hitTime);
   let grade;
   if (diff <= JUDGE_WINDOWS.perfect) grade = 'perfect';
