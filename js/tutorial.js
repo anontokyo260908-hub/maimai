@@ -469,51 +469,69 @@ const FIRST_NOTE_BEAT = 3;        // 第 3 拍是第一个重音
     push();
 
     if (kind === 'touch') {
-      // 触摸演示：外框固定 + 内框收缩，两个框重合的瞬间就是最佳判定点。
-      // 位置用 touchZonePosition，和正式游玩的内屏分区保持一致。
+      // 触摸演示：和正式游玩完全同一套画法（四个箭头 + 中心圆）。
+      // 之前这里还留着旧版「外框 + 内缩方块」，导致教程里看到的是老样式。
       const touchItem = (lesson.pattern || []).find((it) => it.type === 'touch')
         || { zone: 'B', zi: 3 };
       const pos = touchZonePosition(touchItem.zone, touchItem.zi);
       const px = pos.x;
       const py = pos.y;
 
-      const OUTER = 46;    // 外框（固定）
-      const INNER_MAX = 110;
-
-      // 演示时间轴：0~100% 内框一路收缩，到 DEMO_HIT_AT 时正好重合
-      const pIn = constrain(phase / DEMO_HIT_AT, 0, 1.35);
-      const innerSize = constrain(
-        lerp(INNER_MAX, OUTER, pIn),
-        OUTER * 0.35,
-        INNER_MAX
-      );
-
+      // 演示时间轴：phase 0 → 1，到 DEMO_HIT_AT 时箭头贴到中心圆
+      const pIn = constrain(phase / DEMO_HIT_AT, 0, 1);
       const atHit = abs(phase - DEMO_HIT_AT) < 0.06;
 
-      rectMode(CENTER);
+      const spread = lerp(TOUCH_ARROW_SPREAD_MAX, TOUCH_ARROW_SPREAD_MIN, pIn);
+      const arrowLen = lerp(TOUCH_ARROW_LEN_MAX, TOUCH_ARROW_LEN_MIN, pIn);
+      const col = atHit ? color(255, 255, 255) : color(0, 212, 255);
+      const pulse = 0.5 + 0.5 * sin(elapsed / 90);
 
-      // ---- 外框 ----
+      push();
+      translate(px, py);
+
+      // ---- 中心圆 ----
       noFill();
-      stroke(atHit ? color(255, 255, 255) : color(0, 212, 255, 220));
-      strokeWeight(atHit ? 5 : 3.5);
-      rect(px, py, OUTER, OUTER, 8);
+      stroke(col);
+      strokeWeight(atHit ? 3.2 : 2.2);
+      circle(0, 0, TOUCH_CORE_R * 2);
 
-      // ---- 内框 ----
-      const innerCol = color(0, 212, 255, atHit ? 150 : 110);
-      fill(innerCol);
-      noStroke();
-      rect(px, py, innerSize, innerSize, 6);
-
-      // ---- 重合瞬间高亮 ----
       if (atHit) {
-        const pulse = 0.5 + 0.5 * sin(elapsed / 70);
-        noFill();
-        stroke(color(255, 255, 255, 140 + 100 * pulse));
-        strokeWeight(2.5);
-        rect(px, py, OUTER + 8 + 6 * pulse, OUTER + 8 + 6 * pulse, 10);
+        noStroke();
+        fill(color(255, 255, 255, 120 + 80 * pulse));
+        circle(0, 0, TOUCH_CORE_R * 1.3);
       }
 
-      rectMode(CORNER);
+      // ---- 四个箭头 ----
+      noFill();
+      stroke(col);
+      strokeWeight(atHit ? 3 : 2.2);
+      for (let k = 0; k < 4; k++) {
+        const a = k * PI / 2 - PI / 2;
+        const ux = Math.cos(a), uy = Math.sin(a);
+        const nx = -uy, ny = ux;
+        const tipD = spread;
+        const baseD = spread + arrowLen;
+        const halfW = arrowLen * 0.42;
+
+        line(ux * baseD, uy * baseD, ux * (tipD + halfW * 0.9), uy * (tipD + halfW * 0.9));
+
+        beginShape();
+        vertex(ux * tipD, uy * tipD);
+        vertex(ux * (baseD - arrowLen * 0.35) + nx * halfW,
+               uy * (baseD - arrowLen * 0.35) + ny * halfW);
+        vertex(ux * (baseD - arrowLen * 0.35) - nx * halfW,
+               uy * (baseD - arrowLen * 0.35) - ny * halfW);
+        endShape(CLOSE);
+      }
+
+      if (atHit) {
+        noFill();
+        stroke(color(255, 255, 255, 110 + 90 * pulse));
+        strokeWeight(1.6);
+        circle(0, 0, (TOUCH_CORE_R + 26 + 14 * pulse) * 2);
+      }
+
+      pop();
 
       // 重合时放一次特效
       if (atHit && !demoHeadHit) {

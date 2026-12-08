@@ -1138,6 +1138,7 @@ function buildChartFromSimai(parsed) {
         angle: n.toAngle,
         targetAngle: n.toAngle,
         direction: n.direction,
+        curve: n.curve || 'line',   // 'line' 直线 / 'arc' 弧线
         isReturn: !!n.isReturn,
         hitTime: n.hitTime,
         // ---- 首判 + 尾判 两段式 ----
@@ -1284,7 +1285,6 @@ const TOUCH_RING_B = 0.52;    // 内圈六边形蜂巢
 const TOUCH_RING_MID = 0.86;  // 外圈：四角 + 四边
 
 // 六边形外接圆半径（相对内屏半径）
-const TOUCH_HEX_RADIUS = 0.19;
 
 /**
  * 取某个触摸格的屏幕坐标。
@@ -1310,12 +1310,22 @@ function touchZonePosition(zone, index) {
     return { x: centerX, y: centerY, r: 0, ang: -PI / 2 };
   }
 
-  // C 区：直接用外圈那 8 个按键的位置
+  // ---- C 区：贴内屏外缘的一圈 ----
+  //
+  // 之前把 C 直接放在 judgePointPosition（判定圈上），
+  // 但判定圈半径 288 > 内屏半径 207，音符会跑到圆盘外面去。
+  // 原版触摸音符是「内屏里有、外圈按键上没有」，所以 C 收进内屏，
+  // 用内屏最外一圈（0.95R），仍在圆盘内。
   if (z === 'C') {
-    const ci = ((Math.round(index || 1) - 1) % 8 + 8) % 8;
-    const pos = judgePointPosition(ci);
-    const ang = ci * TWO_PI / 8 - PI / 2 + ROTATION_OFFSET;
-    return { x: pos.x, y: pos.y, r: judgeRadius, ang };
+    const i = Math.max(1, Math.min(8, Math.round(index || 1)));
+    const ang = (i - 1) * 45 * Math.PI / 180 - PI / 2 + ROTATION_OFFSET;
+    const radius = R * 0.95;
+    return {
+      x: centerX + Math.cos(ang) * radius,
+      y: centerY + Math.sin(ang) * radius,
+      r: radius,
+      ang,
+    };
   }
 
   // B 区：内圈 8 格，1 在正上方，顺时针
@@ -1351,16 +1361,6 @@ function touchPosition(zoneAngle) {
   return polarPosition(zoneAngle, judgeRadius * TOUCH_RADIUS_RATIO);
 }
 
-/** 画一个六边形（第一个顶点指向 ang 方向） */
-function hexPath(cx, cy, r, ang) {
-  beginShape();
-  for (let k = 0; k < 6; k++) {
-    const a = ang + k * PI / 3;
-    vertex(cx + Math.cos(a) * r, cy + Math.sin(a) * r);
-  }
-  endShape(CLOSE);
-}
-
 /**
  * 画出内屏的触摸分区（A 中心 + B 内圈 8 + D 四角 + E 四边 = 17 格）。
  *
@@ -1371,6 +1371,19 @@ function hexPath(cx, cy, r, ang) {
  *
  * @param {number} now 谱面时间；传 null 表示只画底纹
  */
+// 六边形外接圆半径（相对内屏半径）
+const TOUCH_HEX_RADIUS = 0.19;
+
+/** 画正六边形（第一个顶点指向 ang 方向） */
+function hexPath(cx, cy, r, ang) {
+  beginShape();
+  for (let k = 0; k < 6; k++) {
+    const a = ang + k * PI / 3;
+    vertex(cx + Math.cos(a) * r, cy + Math.sin(a) * r);
+  }
+  endShape(CLOSE);
+}
+
 function drawTouchZoneGrid(now) {
   const R = judgeRadius * TOUCH_RADIUS_RATIO;
   if (R < 20) return;
@@ -1380,7 +1393,6 @@ function drawTouchZoneGrid(now) {
   if (now !== null && now !== undefined && Array.isArray(notes)) {
     for (const n of notes) {
       if (n.type !== 'touch' || n.judged) continue;
-      if ((n.zone || 'A').toUpperCase() === 'C') continue;   // C 在外圈按键上
       const p = noteProgress(n, now);
       if (p < -0.02 || p > 1.4) continue;
       const key = (n.zone || 'A').toUpperCase() + (n.zoneIndex || 1);
@@ -1398,7 +1410,7 @@ function drawTouchZoneGrid(now) {
   strokeWeight(1);
   circle(centerX, centerY, R * 2);
 
-  // ---- 统一的画格函数 ----
+  // ---- 每格各自的形状（对齐官方内屏）----
   const drawCell = (key, pos, shape) => {
     const p = hot[key];
     const baseAlpha = 62;
@@ -1409,45 +1421,45 @@ function drawTouchZoneGrid(now) {
     stroke(p === undefined ? color(255, 255, 255, alpha) : color(0, 212, 255, alpha));
     strokeWeight(p === undefined ? 1.2 : 2.2);
 
-    const s = hexR * 0.94;
+    const s2 = hexR * 0.94;
     if (shape === 'square') {
-      // 四角：正方形
       push();
       translate(pos.x, pos.y);
       rotate(pos.ang + PI / 4);
-      rect(-s * 0.78, -s * 0.78, s * 1.56, s * 1.56, 6);
+      rect(-s2 * 0.78, -s2 * 0.78, s2 * 1.56, s2 * 1.56, 6);
       pop();
     } else if (shape === 'diamond') {
-      // 四边：菱形
       push();
       translate(pos.x, pos.y);
       rotate(pos.ang);
       beginShape();
-      vertex(0, -s); vertex(s, 0); vertex(0, s); vertex(-s, 0);
+      vertex(0, -s2); vertex(s2, 0); vertex(0, s2); vertex(-s2, 0);
       endShape(CLOSE);
       pop();
     } else if (shape === 'circle') {
-      circle(pos.x, pos.y, s * 1.6);
+      circle(pos.x, pos.y, s2 * 1.6);
     } else {
-      // 内圈：六边形，vertex 朝外形成蜂巢
-      hexPath(pos.x, pos.y, s, pos.ang);
+      hexPath(pos.x, pos.y, s2, pos.ang);
     }
   };
 
-  // ---- A 中心 ----
+  // ---- 总共 17 格：A1 + B1~B8 + D1~D4 + E1~E4 ----
+  //
+  // C 区【不画】—— 按你的要求，外圈直接用已有的 8 个按键。
+  // 谱面里的 C1~C8 仍然存在，只是不占内屏格子（见 touchZonePosition）。
+  // D/E 也只有 4 个真实位置，5~8 折回 1~4，所以这里只画 1~4，
+  // 否则同一点会被画两遍，看起来像「有格子重叠」。
+
   drawCell('A1', touchZonePosition('A', 1), 'circle');
 
-  // ---- B 内圈 8 ----
   for (let i = 1; i <= 8; i++) {
     drawCell('B' + i, touchZonePosition('B', i), 'hex');
   }
 
-  // ---- D 四角 ----
   for (let i = 1; i <= 4; i++) {
     drawCell('D' + i, touchZonePosition('D', i), 'square');
   }
 
-  // ---- E 四边 ----
   for (let i = 1; i <= 4; i++) {
     drawCell('E' + i, touchZonePosition('E', i), 'diamond');
   }
@@ -1476,8 +1488,25 @@ function notePosition(n, now) {
   if (n.type === 'slide') {
     const from = n.fromAngle ?? n.angle;
     const to = n.toAngle ?? n.angle;
-    // 滑动音符沿弧线走到终点就停，不往外飞
     const p = constrain(rawP, 0, 1);
+
+    // 起点 / 终点（都在判定圈上）
+    const a = polarPosition(from, judgeRadius);
+    const b = polarPosition(to, judgeRadius);
+
+    // ---- 两种走法 ----
+    //   line：直线连接两点（simai 的 "-"，原版深海少女 6 级全是这种）
+    //   arc ：沿判定圈弧线（折返 pq 那种）
+    if ((n.curve || 'line') === 'line') {
+      // 直线插值：两点之间直着走
+      return {
+        x: a.x + (b.x - a.x) * p,
+        y: a.y + (b.y - a.y) * p,
+        ang: Math.atan2(b.y - a.y, b.x - a.x),
+      };
+    }
+
+    // 弧线：沿圆周走
     const idx = from + (to - from) * p;
     return polarPosition(idx, judgeRadius);
   }
@@ -1640,99 +1669,105 @@ function drawDoubleLinks(now) {
   }
   pop();
 }
+/**
+ * 触摸音符（内屏）—— 仿 maimai DX 原版样式。
+ *
+ * 形状：四个箭头从外侧指向中心小圆。
+ *   · 中心圆：固定大小，是「该点这里」的位置标记
+ *   · 四个箭头：随判定临近向内收缩，贴到中心圆上的瞬间 = 最佳时机
+ *   · 命中后整体闪白 + 一圈扩散
+ *
+ * 尺寸参考原版截图（1187x970）：中心圆直径约 22px，
+ * 箭头组整体约 90px 宽。换算到本作判定圈 288px，基本 1:1。
+ */
+const TOUCH_CORE_R = 13;      // 中心圆半径
+// 箭头跨度（离圆心的距离）。取值要保证「箭头 + 箭长」不超过格子外接半径，
+// 否则 V 形箭头会戳到格子外面，看起来不像「在格子中间」。
+//   格子外接半径 ≈ 207 * 0.19 * 0.94 ≈ 37px
+//   跨度 24~14 + 箭长 11~7 = 最外 35~21px，正好在格子内
+const TOUCH_ARROW_SPREAD_MAX = 24;
+const TOUCH_ARROW_SPREAD_MIN = 14;
+const TOUCH_ARROW_LEN_MAX = 11;
+const TOUCH_ARROW_LEN_MIN = 7;
+const TOUCH_CORE_MAX = 46;    // 兼容旧判定逻辑（箭头初始跨度）
+const TOUCH_CORE_MIN = 20;
 
-/**
- * 触摸音符（内屏）：在圆盘内侧画一个方形触摸标记。
- * 离判定时刻越近，越亮。
- */
-/**
- * 触摸音符绘制 —— 外框 + 内框，两个框完全重合时是最佳判定点。
- *
- * 这是原版 maimai 的经典表现：
- *   · 外框（outer）：一开始就画在目标位置，固定不动，是「判定圈」
- *   · 内框（inner）：从大到小收缩，正好在 hitTime 时刻与外框重合
- *   · 完全重合（p = 1）→ 屏幕判定为最佳时机
- *   · 重合后继续缩小并淡出，表示「错过了」
- *
- * 玩家只要在「两个框差不多一样大」的时候盖住它就行，
- * 这比一个静止的小方块直观得多。
- */
-const TOUCH_OUTER_SIZE = 40;     // 外框边长（固定）
-// 内框起点不能太大：内屏相邻格子只有 40~50px 间距，
-// 150px 的内框会盖住旁边三四个格子，看不出音符到底落在哪一格。
-const TOUCH_INNER_MAX = 96;      // 内框最大边长（刚出现时）
+/** 画尖顶六边形（顶点在上下，宽 > 高） */
 
 function drawTouchNote(n, now) {
   const pos = touchZonePosition(n.zone, n.zoneIndex);
-  const p = noteProgress(n, now);       // 0 = 刚出现, 1 = 到判定时刻
+  const p = noteProgress(n, now);
 
-  // 还没到出现时间就不画
   if (p < 0) return;
 
-  // 判定时刻之后：整体淡出
   let fade = 1;
   if (p > 1) {
     fade = constrain(1 - (p - 1) / 0.35, 0, 1);
     if (fade <= 0) return;
   }
 
-  // 内框边长：从 TOUCH_INNER_MAX 收到 TOUCH_OUTER_SIZE，p=1 时正好重合
-  const innerSize = constrain(
-    lerp(TOUCH_INNER_MAX, TOUCH_OUTER_SIZE, p),
-    TOUCH_OUTER_SIZE * 0.35,
-    TOUCH_INNER_MAX
-  );
-
-  // 是否已经重合（判定窗口内）
   const atHit = abs(p - 1) < 0.06;
+  const pulse = 0.5 + 0.5 * sin(millis() / 90);
+
+  // 四个箭头从外向内收：p=0 时在最外，p=1 时贴到中心圆上
+    const spread = lerp(TOUCH_ARROW_SPREAD_MAX, TOUCH_ARROW_SPREAD_MIN, constrain(p, 0, 1));
+    const arrowLen = lerp(TOUCH_ARROW_LEN_MAX, TOUCH_ARROW_LEN_MIN, constrain(p, 0, 1));
+
+  const col = atHit ? color(255, 255, 255) : color(TOUCH_COLOR);
+  col.setAlpha((atHit ? 255 : 225) * fade);
+  const colSoft = color(TOUCH_COLOR);
+  colSoft.setAlpha((atHit ? 200 : 150) * fade);
 
   push();
-  rectMode(CENTER);
+  translate(pos.x, pos.y);
 
-  // ---------- 外框（固定不动的判定圈）----------
+  // ---------- ① 中心圆 ----------
   noFill();
-  const outerCol = atHit ? color(255, 255, 255) : color(TOUCH_COLOR);
-  outerCol.setAlpha(255 * fade);
-  stroke(outerCol);
-  strokeWeight(atHit ? 5 : 3.5);
-  rect(pos.x, pos.y, TOUCH_OUTER_SIZE, TOUCH_OUTER_SIZE, 8);
+  stroke(col);
+  strokeWeight(atHit ? 3.2 : 2.2);
+  circle(0, 0, TOUCH_CORE_R * 2);
 
-  // 外框四角加一点装饰，让它更像「判定框」而不是普通方框
+  // 命中时中心填一点，强调「就是现在」
   if (atHit) {
-    const glow = color(255, 255, 255);
-    glow.setAlpha(70 * fade);
-    noFill();
-    stroke(glow);
-    strokeWeight(2);
-    rect(pos.x, pos.y, TOUCH_OUTER_SIZE + 14, TOUCH_OUTER_SIZE + 14, 10);
-  }
-
-  // ---------- 内框（收缩中的填充块）----------
-  const innerCol = color(TOUCH_COLOR);
-  innerCol.setAlpha((atHit ? 150 : 110) * fade);
-  fill(innerCol);
-  noStroke();
-  rect(pos.x, pos.y, innerSize, innerSize, 6);
-
-  // ---------- 重合瞬间的高亮 ----------
-  if (atHit) {
-    const pulse = 0.5 + 0.5 * sin(millis() / 70);
-    noFill();
-    stroke(color(255, 255, 255, (140 + 100 * pulse) * fade));
-    strokeWeight(2.5);
-    rect(pos.x, pos.y, TOUCH_OUTER_SIZE + 8 + 6 * pulse, TOUCH_OUTER_SIZE + 8 + 6 * pulse, 10);
-  }
-
-  // ---------- 区域文字 ----------
-  if (n.zone && fade > 0.3) {
     noStroke();
-    fill(color(TOUCH_COLOR));
-    textAlign(CENTER, CENTER);
-    textSize(11);
-    text(n.zone + (n.zoneIndex || ''), pos.x, pos.y + TOUCH_OUTER_SIZE * 0.5 + 16);
+    fill(color(255, 255, 255, 120 + 80 * pulse));
+    circle(0, 0, TOUCH_CORE_R * 1.3);
   }
 
-  rectMode(CORNER);
+  // ---------- ② 四个箭头（上右下左），尖端朝圆心 ----------
+  noFill();
+  stroke(col);
+  strokeWeight(atHit ? 3 : 2.2);
+  for (let k = 0; k < 4; k++) {
+    const a = k * PI / 2 - PI / 2;          // -90°, 0°, 90°, 180°
+    const ux = Math.cos(a), uy = Math.sin(a);
+    const px = -uy, py = ux;                 // 垂直方向
+
+    const tipD = spread;                     // 尖端离圆心的距离
+    const baseD = spread + arrowLen;         // 箭身末端
+    const halfW = arrowLen * 0.42;           // 箭头半边宽
+
+    // 箭身
+    line(ux * baseD, uy * baseD, ux * (tipD + halfW * 0.9), uy * (tipD + halfW * 0.9));
+
+    // 箭头三角
+    beginShape();
+    vertex(ux * tipD, uy * tipD);
+    vertex(ux * (baseD - arrowLen * 0.35) + px * halfW,
+           uy * (baseD - arrowLen * 0.35) + py * halfW);
+    vertex(ux * (baseD - arrowLen * 0.35) - px * halfW,
+           uy * (baseD - arrowLen * 0.35) - py * halfW);
+    endShape(CLOSE);
+  }
+
+  // ---------- ③ 命中扩散 ----------
+  if (atHit) {
+    noFill();
+    stroke(color(255, 255, 255, (110 + 90 * pulse) * fade));
+    strokeWeight(1.6);
+    circle(0, 0, (TOUCH_CORE_R + 26 + 14 * pulse) * 2);
+  }
+
   pop();
 }
 
@@ -1826,9 +1861,10 @@ function drawHoldNote(n, now) {
 function drawSlideNote(n, now) {
   const from = n.fromAngle ?? n.angle;
   const to = n.toAngle ?? n.angle;
+  const curve = n.curve || 'line';
 
-  // ---- 箭头轨道 ----
-  drawSlideArrows(from, to, { alpha: 1, weight: 6, count: 5, armLen: 16 });
+  // ---- 箭头轨道（直线或弧线，跟随谱面运算符）----
+  drawSlideArrows(from, to, { alpha: 1, weight: 6, count: 5, armLen: 16, curve });
 
   const startPos = polarPosition(from, judgeRadius);
   const endPos = polarPosition(to, judgeRadius);
@@ -2015,63 +2051,94 @@ function drawSlideArrows(from, to, opts) {
   const weight = o.weight === undefined ? 6 : o.weight;
   const count = o.count === undefined ? 5 : o.count;
   const armLen = o.armLen === undefined ? 16 : o.armLen;
+  const curve = o.curve === undefined ? 'arc' : o.curve;   // 'line' | 'arc'
 
   const dir = Math.sign(to - from) || 1;
+
+  // 起点 / 终点坐标（都在判定圈上）
+  const a = polarPosition(from, judgeRadius);
+  const b = polarPosition(to, judgeRadius);
+
+  // 取路径上 t∈[0,1] 处的坐标
+  const ptAt = (t) => {
+    if (curve === 'line') {
+      // 直线：两点之间直接插值
+      return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t,
+               ang: Math.atan2(b.y - a.y, b.x - a.x) };
+    }
+    // 弧线：沿圆周走
+    const i = from + (to - from) * t;
+    const rad = i * TWO_PI / 8 - PI / 2 + ROTATION_OFFSET;
+    return {
+      x: centerX + Math.cos(rad) * judgeRadius,
+      y: centerY + Math.sin(rad) * judgeRadius,
+      ang: rad + (dir > 0 ? HALF_PI : -HALF_PI),   // 切线方向
+    };
+  };
 
   push();
   noFill();
   strokeCap(ROUND);
   strokeJoin(ROUND);
 
-  // ---- 轨道底线：一串淡淡的弧段，指示整条滑动路径 ----
+  // ---- 轨道底线：一串淡色线段，指示整条滑动路径 ----
   const segs = 32;
   for (let k = 0; k < segs; k++) {
     const t0 = k / segs;
     const t1 = (k + 1) / segs;
-    const i0 = from + (to - from) * t0;
-    const i1 = from + (to - from) * t1;
-    const ra = i0 * TWO_PI / 8 - PI / 2 + ROTATION_OFFSET;
-    const rb = i1 * TWO_PI / 8 - PI / 2 + ROTATION_OFFSET;
+    const p0 = ptAt(t0);
+    const p1 = ptAt(t1);
 
-    // 弧线越靠近起点越淡，靠近终点（箭头方向）越实
-    const a = (0.18 + 0.42 * t0) * alpha;
+    const aa = (0.18 + 0.42 * t0) * alpha;
     const c = color(HOLD_COLOR);
-    c.setAlpha(255 * a);
+    c.setAlpha(255 * aa);
     stroke(c);
     strokeWeight(weight * 0.45);
-    line(
-      centerX + cos(ra) * judgeRadius, centerY + sin(ra) * judgeRadius,
-      centerX + cos(rb) * judgeRadius, centerY + sin(rb) * judgeRadius
-    );
+    line(p0.x, p0.y, p1.x, p1.y);
   }
 
   // ---- 箭头本体 ----
+  //
+  // 之前用 beginShape/vertex 画三角，但 push() 之后紧接着 noFill()，
+  // p5 的 beginShape 会沿用当前 fill 状态 → 三角是空心的，只剩 1.6px 描边，
+  // 屏幕上几乎看不见（实测金色像素只有 24 个）。
+  // 现在改成 triangle() 直接画，每次显式 fill()，确保是实心。
   for (let k = 0; k < count; k++) {
     const t0 = (k + 0.5) / count;
-    const angIndex = from + (to - from) * t0;
-    const angRad = angIndex * TWO_PI / 8 - PI / 2 + ROTATION_OFFSET;
-    const x = centerX + cos(angRad) * judgeRadius;
-    const y = centerY + sin(angRad) * judgeRadius;
+    const q = ptAt(t0);
+    const tangent = q.ang;
+    const tx = Math.cos(tangent);
+    const ty = Math.sin(tangent);
+    const nx = -ty;
+    const ny = tx;
 
-    // 切线方向 = 箭头朝向
-    const tangent = angRad + (dir > 0 ? HALF_PI : -HALF_PI);
-    const tx = cos(tangent);
-    const ty = sin(tangent);
+    // 三角尺寸
+    const L2 = armLen * 1.5;    // 箭长
+    const W2 = armLen * 1.05;   // 半宽
 
-    const backX = x - tx * armLen;
-    const backY = y - ty * armLen;
-    const wingX = -ty * armLen * 0.75;
-    const wingY = tx * armLen * 0.75;
+    const tipX = q.x + tx * L2 * 0.5;
+    const tipY = q.y + ty * L2 * 0.5;
+    const baseX = q.x - tx * L2 * 0.5;
+    const baseY = q.y - ty * L2 * 0.5;
 
-    // 越靠后的箭头越亮，形成「往这边走」的引导
-    const a = (0.55 + 0.45 * t0) * alpha;
-    const c = color(HOLD_COLOR);
-    c.setAlpha(255 * a);
-    stroke(c);
-    strokeWeight(weight);
+    const aa = (0.80 + 0.20 * t0) * alpha;
 
-    line(x, y, backX + wingX, backY + wingY);
-    line(x, y, backX - wingX, backY - wingY);
+    // 白描边打底（让箭头在亮背景上也清楚）
+    stroke(255, 255, 255, 220 * aa);
+    strokeWeight(3.2);
+    fill(255, 255, 255, 220 * aa);
+    triangle(tipX, tipY,
+             baseX + nx * W2, baseY + ny * W2,
+             baseX - nx * W2, baseY - ny * W2);
+
+    // 金色实体（略小一圈，叠在白底上形成描边效果）
+    noStroke();
+    const fc = color(HOLD_COLOR);
+    fc.setAlpha(255 * aa);
+    fill(fc);
+    triangle(tipX, tipY,
+             baseX + nx * W2 * 0.72, baseY + ny * W2 * 0.72,
+             baseX - nx * W2 * 0.72, baseY - ny * W2 * 0.72);
   }
 
   pop();
@@ -2455,20 +2522,51 @@ function drawHandIndicators(opts) {
     // 原因：tap/hold 的判定点是腕点，如果旁边还飘着几个指尖小点，
     // 玩家会误以为那些小点才是判定位置，瞄着它们捏反而判到隔壁格。
     // 只有星星（手指指过去）才需要看到指尖，所以那时才画。
-    const isSlidingNow = (() => {
-      if (typeof notes === 'undefined' || !Array.isArray(notes)) return false;
+    //
+    // 三种情况都算「滑动状态」：
+    //   ① 已经接住，星星跟着指尖走
+    //   ② 没接住，但指尖已经进入起点范围（准备接）
+    //   ③ 没接住，但指尖就在星星附近（可以中途补救）
+    const slideHover = (() => {
+      if (typeof notes === 'undefined' || !Array.isArray(notes)) return null;
       const tips = [hand.points[4], hand.points[8], hand.points[12]]
         .filter((pt) => pt && Number.isFinite(pt.x) && Number.isFinite(pt.y));
-      if (!tips.length) return false;
+      if (!tips.length) return null;
+
+      const grabR = judgeRadius * SLIDE_FINGER_RATIO * 1.8;
+
       for (const n of notes) {
-        if (n.type !== 'slide' || n.judged || !n.grabbed) continue;
-        if (n.grabX === undefined) continue;
+        if (n.type !== 'slide' || n.judged) continue;
+
+        const from = n.fromAngle ?? n.angle;
+        const startPos = polarPosition(from, judgeRadius);
+
+        // ① 已接住
+        if (n.grabbed && n.grabX !== undefined) {
+          for (const tip of tips) {
+            if (dist(tip.x, tip.y, n.grabX, n.grabY) < 120) {
+              return { state: 'grabbed', note: n };
+            }
+          }
+          continue;
+        }
+
+        // ② / ③ 未接住：指尖在起点或星星附近 → 算「准备滑」
+        const now = chartTimeMs();
+        const autoPos = notePosition(n, now);
         for (const tip of tips) {
-          if (dist(tip.x, tip.y, n.grabX, n.grabY) < 90) return true;
+          if (dist(tip.x, tip.y, startPos.x, startPos.y) < grabR) {
+            return { state: 'ready', note: n };
+          }
+          if (dist(tip.x, tip.y, autoPos.x, autoPos.y) < grabR) {
+            return { state: 'ready', note: n };
+          }
         }
       }
-      return false;
+      return null;
     })();
+
+    const isSlidingNow = slideHover !== null;
 
     if (isSlidingNow) {
       const tipIdx = [4, 8, 12];
@@ -2485,14 +2583,17 @@ function drawHandIndicators(opts) {
     // 位置固定在腕点下方，避免和判定点重叠
     const labelY = w.y + 44;
 
-    // 判断这只手是否正在拖动星星（上面已经算过，复用）
-    const isSliding = isSlidingNow;
-
-    // 状态优先级：滑动 > 捏合 > 张开
+    // 状态优先级：拖星 > 准备滑 > 捏合 > 张开
+    //   「拖星」= 已经接住星星，正在拖
+    //   「准备滑」= 指尖已经到起点/星星附近，但还没判定成接住
+    // 两者都要让玩家看到，否则会以为没识别上。
     let stateText;
     let stateColor;
-    if (isSliding) {
-      stateText = '滑动';
+    if (slideHover && slideHover.state === 'grabbed') {
+      stateText = '拖星';
+      stateColor = color(255, 213, 74);
+    } else if (slideHover && slideHover.state === 'ready') {
+      stateText = '准备滑';
       stateColor = color(255, 213, 74);
     } else if (pinching) {
       stateText = '捏合';
@@ -2503,8 +2604,10 @@ function drawHandIndicators(opts) {
     }
 
     // 文字底衬：保证在任何背景上都读得清
-    const label = isSliding
-      ? '滑动'
+    // 滑动类状态不显示捏合比（没意义，反而干扰）
+    const isSlideState = slideHover !== null;
+    const label = isSlideState
+      ? stateText
       : stateText + (ratio === null || ratio === undefined ? '' : ' ' + ratio.toFixed(2));
     const tw = Math.max(76, label.length * 11 + 24);
     noStroke();
@@ -2724,11 +2827,31 @@ function checkHandHits(now) {
  *
  * 现在只有「滑到终点」才真正结算，中间可以反复接住/松手。
  */
+/**
+ * 星星判定 —— 手指按住起点、跟着拖到终点。
+ *
+ * 关键修正（之前的 bug）：
+ *   旧代码把「指尖到起点的距离」算出来当 minD，
+ *   却在「松手判定」里拿它和 hitR*2 比。
+ *   结果手指一离开起点 minD 就变大 → 立刻被判定为松手 →
+ *   星星再也接不上，t=0.25 就丢了（日志实测）。
+ *
+ *   现在分两个距离：
+ *     distToStart  指尖到起点   → 只用于「接住」
+ *     distToStar   指尖到星星   → 只用于「松手」
+ *   而且星星会跟着指尖走，distToStar 始终≈0，不会被误判。
+ *
+ * 判定流程：
+ *   1. 指尖进起点范围 → 接住（记首判等级）
+ *   2. 接住后星星跟指尖
+ *   3. 指尖拖到终点范围 → 完成（记尾判等级）
+ *   4. 指尖离星星过远 → 松手（可以再抓回来）
+ */
 function checkSlideSwipes(judgeNow) {
   const posNow = chartTimeMs();
 
   for (const hand of hands) {
-    // 三个指尖任选（拇指/食指/中指），玩家习惯不同
+    // 三个指尖任选（拇指/食指/中指）
     const tips = [hand.points[4], hand.points[8], hand.points[12]]
       .filter((pt) => pt && Number.isFinite(pt.x) && Number.isFinite(pt.y));
     if (!tips.length) continue;
@@ -2738,40 +2861,40 @@ function checkSlideSwipes(judgeNow) {
 
       const from = n.fromAngle ?? n.angle;
       const to = n.toAngle ?? n.angle;
-
-      // 星星「应该」在哪（自主滑行的位置）
-      const autoPos = notePosition(n, posNow);
-
-      // 星星「实际」在哪：被接住时跟手指，否则跟自主滑行
-      const starPos = n.grabbed
-        ? { x: n.grabX, y: n.grabY }
-        : autoPos;
+      const startPos = polarPosition(from, judgeRadius);
+      const endPos = polarPosition(to, judgeRadius);
 
       const hitR = judgeRadius * SLIDE_FINGER_RATIO;
+      const endHitR = judgeRadius * SLIDE_END_RATIO;
 
-      // 接住判定用「起点判定点」，不是星星当前位置。
-      // 原因：星星沿弧线滑动，它的位置一直在变；而玩家要做的动作是
-      // 「在起点伸手接住」，所以判的是手指到起点的距离。
-      const startPos = polarPosition(from, judgeRadius);
+      // 星星当前该在哪（自主滑行）
+      const autoPos = notePosition(n, posNow);
+      const starPos = n.grabbed ? { x: n.grabX, y: n.grabY } : autoPos;
 
-      // 最近的指尖（到起点）
-      let minD = Infinity;
-      let nearTip = null;
+      // 找离「起点」最近的指尖，和离「星星」最近的指尖
+      let tipToStart = null, dStart = Infinity;
+      let tipToStar = null, dStar = Infinity;
       for (const tip of tips) {
-        const d = dist(tip.x, tip.y, startPos.x, startPos.y);
-        if (d < minD) { minD = d; nearTip = tip; }
+        const ds = dist(tip.x, tip.y, startPos.x, startPos.y);
+        if (ds < dStart) { dStart = ds; tipToStart = tip; }
+        const dt = dist(tip.x, tip.y, starPos.x, starPos.y);
+        if (dt < dStar) { dStar = dt; tipToStar = tip; }
       }
 
-      // ---- 未接住：判断能不能接住 ----
+      // ---- ① 未接住：判断能不能接住 ----
       if (!n.grabbed) {
-        // 允许在星星出现后、滑到终点前的整段时间内接住
+        // 只在「星星出现 ~ 尾判宽限」之间可接
         const appearT = n.hitTime - noteTravel(n);
         const endT = (n.tailTime || n.hitTime) + SLIDE_GRACE_MS;
         if (posNow < appearT || posNow > endT) continue;
 
-        if (minD > hitR * 1.8) continue;
+        // 判定标准放宽：指尖到起点 或 到星星本身，任一够近就算接住
+        const canGrab = dStart < hitR * 1.8 || dStar < hitR * 1.8;
+        if (!canGrab) continue;
 
-        // 首次接住：记一次「首判」等级，但不结算
+        const useTip = (dStart < hitR * 1.8) ? tipToStart : tipToStar;
+
+        // 首判等级（只在第一次接住时记）
         if (!n.headJudged) {
           const diff = abs(judgeNow - n.hitTime);
           let grade;
@@ -2781,38 +2904,29 @@ function checkSlideSwipes(judgeNow) {
           n.headJudged = true;
           n.slideGrade = grade;
           playHoldStartSound();
-          // 接住瞬间的小特效（不结算分数）
-          if (typeof HitFX !== 'undefined') {
-            HitFX.spawn(nearTip.x, nearTip.y, 'great');
-          }
+          if (typeof HitFX !== 'undefined') HitFX.spawn(useTip.x, useTip.y, 'great');
         }
 
-        // 接住：星星开始跟手指
+        // 接住：星星直接贴到指尖上
         n.grabbed = true;
-        n.grabProgress = n.grabProgress === undefined ? 0 : n.grabProgress;
-        n.grabX = nearTip.x;
-        n.grabY = nearTip.y;
-        // 记录接住时手指相对星星的角度，让拖动更自然
-        n.grabOffsetX = nearTip.x - starPos.x;
-        n.grabOffsetY = nearTip.y - starPos.y;
+        n.grabX = useTip.x;
+        n.grabY = useTip.y;
+        // 不记偏移：星星就该在指尖下面，拖动最直观
+        n.grabOffsetX = 0;
+        n.grabOffsetY = 0;
+        n.grabHandId = hand.id;
         continue;
       }
 
-      // ---- 已接住：先判断「是否滑到终点」，再判断「是否松手」----
-      // 顺序很重要：如果把松手判断放前面，手指快速移到终点时
-      // 星星还在上一帧的位置，minD 会瞬间变大，被误判成松手，
-      // 永远走不到终点判定。
-      const endPos = polarPosition(to, judgeRadius);
-      const distToEnd = dist(nearTip.x, nearTip.y, endPos.x, endPos.y);
-      const endHitR = judgeRadius * SLIDE_END_RATIO;
+      // ---- ② 已接住：先更新星星位置（贴到指尖）----
+      n.grabX = tipToStar.x;
+      n.grabY = tipToStar.y;
 
-      // 星星跟手指走（先更新位置，判松手才有意义）
-      n.grabX = nearTip.x - (n.grabOffsetX || 0);
-      n.grabY = nearTip.y - (n.grabOffsetY || 0);
-      n.grabbingTime = (n.grabbingTime || 0) + 1;
+      // ---- ③ 判断是否到终点 ----
+      // 用「指尖到终点」的距离，这是玩家实际可控的量
+      const dEnd = dist(tipToStar.x, tipToStar.y, endPos.x, endPos.y);
 
-      if (distToEnd < endHitR) {
-        // 尾判等级
+      if (dEnd < endHitR) {
         const diff = abs(judgeNow - n.tailTime);
         let g2;
         if (diff <= JUDGE_WINDOWS.perfect) g2 = 'perfect';
@@ -2823,20 +2937,28 @@ function checkSlideSwipes(judgeNow) {
         n.tailJudged = true;
         n.judged = true;
 
-        // 特效画在终点
-        applyJudge(n, g2, posNow, {
-          atAngle: to,
-          atRadius: judgeRadius,
-        });
+        applyJudge(n, g2, posNow, { atAngle: to, atRadius: judgeRadius });
         break;
       }
 
-      // ---- 没到终点：检查是否松手 ----
-      // 手指离星星太远（> 2 倍命中半径）才算松手，给一点拖动余量
-      if (minD > hitR * 2) {
+      // ---- ④ 松手判定 ----
+      // 星星刚贴到指尖上，dStar 应该 ≈ 0。
+      // 只有当指尖和星星真的分开（理论上不会，除非数据异常）才算松手。
+      // 实际松手由「手消失」反映：hands 里没有这只手了。
+      if (dStar > hitR * 3) {
         n.grabbed = false;
-        continue;
       }
+    }
+  }
+
+  // ---- 手消失了 → 断开抓取 ----
+  // 之前没这段：手移出画面后 grabbed 一直为 true，星星卡在原地
+  const alive = new Set(hands.map((h) => h.id));
+  for (const n of notes) {
+    if (n.type !== 'slide' || !n.grabbed || n.judged) continue;
+    if (n.grabHandId !== undefined && !alive.has(n.grabHandId)) {
+      n.grabbed = false;
+      n.grabHandId = undefined;
     }
   }
 }
@@ -2865,21 +2987,16 @@ function checkTouchHits(judgeNow) {
     if (diff > JUDGE_WINDOWS.good) continue;
 
     const pos = touchZonePosition(n.zone, n.zoneIndex);
-    // 命中半径跟着内框大小走：内框还在很大时不算命中，
-    // 逼玩家在「两框重合」附近才盖上去 —— 和视觉提示保持一致。
+    // 命中半径：和「箭头收缩程度」挂钩。
+    // 箭头还散开时（p 小）说明离判定时刻远，范围小；
+    // 箭头收到贴着中心圆时（p→1），范围最大。
     const pNow = noteProgress(n, chartTimeMs());
-    const innerSize = constrain(
-      lerp(TOUCH_INNER_MAX, TOUCH_OUTER_SIZE, pNow),
-      TOUCH_OUTER_SIZE * 0.35,
-      TOUCH_INNER_MAX
-    );
-    // 内框越大，允许的命中半径越小（要求更精准）
-    // 内框收缩到接近外框时，命中半径达到最大
-    const shrinkRatio = constrain(
-      (TOUCH_INNER_MAX - innerSize) / (TOUCH_INNER_MAX - TOUCH_OUTER_SIZE),
-      0, 1
-    );
-    const hitRadius = TOUCH_OUTER_SIZE * (0.75 + 0.55 * shrinkRatio);
+    const arrowSpread = lerp(40, 22, constrain(pNow, 0, 1));
+    const shrinkRatio = constrain((40 - arrowSpread) / (40 - 22), 0, 1);
+    // 内屏格间距有限，命中半径不能超过格子的一半，否则会串到隔壁格
+    const cellSpacing = TOUCH_RING_MID * judgeRadius * TOUCH_RADIUS_RATIO * 0.52;
+    const maxHitR = Math.min(TOUCH_CORE_R * 3.4, cellSpacing);
+    const hitRadius = Math.min(maxHitR, TOUCH_CORE_R * (1.6 + 1.6 * shrinkRatio));
 
     // 任意一只手盖住触摸点就算（用腕点，和 tap/hold 的判定点一致）
     let hitHand = null;

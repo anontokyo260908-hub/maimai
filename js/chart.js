@@ -115,6 +115,16 @@ const SimaiChart = (function () {
         }
 
         const isReturn = /[pq]/.test(op);   // 折返
+
+        // ---- 走向：直线 or 弧线 ----
+        //   "-"          两点之间直线连（原版深海少女 6 级的星星基本都是这种）
+        //   ">" "<" "v"  沿判定圈的弧线
+        //   "p" "q"      折返，走弧线
+        let curve = 'arc';
+        if (op === '-') curve = 'line';
+        else if (/[pq]/.test(op)) curve = 'arc';
+        else if (/[<>vV]/.test(op)) curve = 'arc';
+
         notes.push({
           type: 'slide',
           fromAngle: from,
@@ -123,6 +133,7 @@ const SimaiChart = (function () {
           direction: op.includes('p') ? -1 : 1,
           isReturn,
           isBreak: isBreakSlide,
+          curve,
           durationBeats: parseDuration(bracket) ?? 0,
         });
         continue;
