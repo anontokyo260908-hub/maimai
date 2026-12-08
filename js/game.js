@@ -3868,13 +3868,9 @@ function drawCalibrationHands() {
 
 // ---------- 下落圆环 ----------
   //
-  // 关键设计：
-  //   · 判定线上的音符严格对齐重音（这才是要打的）
-  //   · 轨道上额外填充「陪跑音符」，让画面始终有流动感
-  //   · 陪跑音符只在上方循环，不下落到判定线，不会干扰判定
-  //
-  // 为什么需要陪跑：重音间隔 2000ms，高流速下下落只要 926ms，
-  // 中间 1000ms 无论怎么排都会空。陪跑音符解决视觉空档。
+  // 只有对齐重音的主音符，没有其它装饰性小圆点。
+  // 两个重音之间可能有短暂空档，这是正常的 ——
+  // 空着反而让「什么时候该打」更清楚。
   if (calibrating && calibMode === 'manual' && millis() >= calibStartWall) {
     const elapsed = millis() - calibStartWall;
     const accentInterval = CALIB_INTERVAL * 4;
@@ -3884,26 +3880,7 @@ function drawCalibrationHands() {
     const topY = y0 + 30;
     const laneLen = judgeY - topY;
 
-    // ---- ① 陪跑音符：在轨道上匀速循环 ----
-    // 间距 = 下落时长 / 3，保证同时有约 3 个在飞
-    const spacer = Math.max(280, LEAD / 3);
-    const shimCount = 3;
-    for (let si = 0; si < shimCount; si++) {
-      // 让它们错开在重音之间
-      const phase = (elapsed / spacer + si / shimCount) % 1;
-      const shimY = topY + laneLen * phase;
-
-      // 淡：不抢主音符的注意力
-      const shimAlpha = constrain(60 + 40 * Math.sin(millis() / 400 + si), 0, 255);
-      noFill();
-      const shimCol = color(TAP_COLOR);
-      shimCol.setAlpha(shimAlpha);
-      stroke(shimCol);
-      strokeWeight(3);
-      circle(laneX, shimY, 20);
-    }
-
-    // ---- ② 主音符：严格对齐重音，落点就是判定线 ----
+    // ---- 主音符：严格对齐重音，落点就是判定线 ----
     const cycleNow = Math.floor(elapsed / accentInterval);
     const lookBack = Math.ceil(LEAD / accentInterval) + 1;
 
