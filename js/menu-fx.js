@@ -164,9 +164,10 @@ const MenuFX = (function () {
   // 要么判定音太大、要么首页音太小，两头不能同时满足。
   // 现在首页有自己的刻度，改这一个数字就能单独调。
   //
-  // 1.6 是实测出来的：单音峰值约 0.72（-2.8dB），和弦约 0.85，
-  // 都不到削波线（1.0），比原来 1.0 时（-9dB）响约 6dB，明显够用。
-  const HOME_BASE_GAIN = 1.9;
+  // 1.25 是实测出来的：单音峰值约 0.72，和弦约 0.95，
+  // 都不到削波线（1.0）。响度主要靠包络的 sustain 段撑住，
+  // 而不是靠堆增益 —— 纯堆增益只会削波。
+  const HOME_BASE_GAIN = 1.25;
 
   /** 首页音的实际总增益（不再读 settings.sfxVolume） */
   function homeGain() {
@@ -253,15 +254,18 @@ const MenuFX = (function () {
     env.gain.setValueAtTime(0, t0);
     // 极短的起音，然后衰减 —— 拨弦/敲击的感觉
     env.gain.linearRampToValueAtTime(gain, t0 + 0.008);
-    // 关键：先保持一小段再开始衰减。
+
+    // 包络形状：起音 → 保持一小段 → 明显衰减 → 收尾
     //
-    // 原来直接用 exponentialRampToValueAtTime 一路降到 0.0001，
-    // 结果 200ms 就掉到一半、700ms 只剩 1/7 —— 耳朵听到的是「叮一下就没了」，
-    // 所以怎么调增益都觉得小。
-    // 现在加一段 sustain（保持 35% 时长），再从那里衰减，声音明显「站得住」。
-    const holdEnd = t0 + dur * 0.35;
+    // 之前是一路 exponentialRamp 到 0.0001，200ms 就掉一半，
+    // 听感是「叮一下就没了」，所以怎么调增益都觉得小。
+    // 现在加了短暂的 sustain 让它「站住」，但【不能太长】——
+    // 保持到 35% 时长会让声音一直很响（实测 1 秒内都不衰减），
+    // 糊成一片反而不清楚。取 12% 时长做保持，然后开始衰减。
+    const holdEnd = t0 + dur * 0.12;
     env.gain.setValueAtTime(gain, holdEnd);
-    env.gain.exponentialRampToValueAtTime(gain * 0.28, holdEnd + dur * 0.25);
+    env.gain.exponentialRampToValueAtTime(gain * 0.45, t0 + dur * 0.40);
+    env.gain.exponentialRampToValueAtTime(gain * 0.12, t0 + dur * 0.70);
     env.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
 
     osc.connect(env);
@@ -1459,6 +1463,14 @@ const MenuFX = (function () {
       return {
         hasHand: !!hand,
         hand: hand ? { x: Math.round(hand.x), y: Math.round(hand.y), gyro: hand.gyro } : null,
+        // 副手（第二只手）的状态
+        hasHand2: !!hand2,
+        hand2: hand2 ? { x: Math.round(hand2.x), y: Math.round(hand2.y), gyro: hand2.gyro } : null,
+        pitch2: hand2Pitch ? {
+          midi: hand2Pitch.midi,
+          name: midiToName(hand2Pitch.midi),
+          staff: hand2Pitch.staff,
+        } : null,
         pinchAmt: +pinchAmt.toFixed(3),
         pointAmt: +pointAmt.toFixed(3),
         pitch: handPitch ? {
