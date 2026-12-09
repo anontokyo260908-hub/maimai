@@ -1946,45 +1946,37 @@ function drawSlideNote(n, now) {
   }
 
   // ---------- 星星本体 ----------
-  // 被接住时，星星画在手指位置（跟随），不再是自主滑行的位置
-  let pos;
-  if (n.grabbed && n.grabX !== undefined) {
-    pos = { x: n.grabX, y: n.grabY };
-  } else {
-    pos = notePosition(n, now);
-  }
+  // 星星【永远】画在谱面轨迹上，不跟手指走。
+  //
+  // 之前接住后会画到 grabX/grabY（手指位置），等于屏幕上多了一个
+  // 跟着手动的星星，和谱面那个重影 —— 玩家看到两个星星很困惑。
+  // 现在星星只做谱面展示，「跟着手」由粉色识别点表示。
+  const pos = notePosition(n, now);
 
   const rot = (millis() / 620 + (n.hitTime % 1000) / 1000 * TWO_PI) % TWO_PI;
-
-  // ---------- 被接住时的连接线 + 光环 ----------
-  // 让玩家明确看到「星星被我抓住了，正在跟手」
+  // ---------- 接住状态：只在星星本体上加一圈高亮 ----------
+  //
+  // 星星本身永远在谱面轨迹上（不跟手），所以这里不能画「牵引线」。
+  // 只加一圈光晕表示「这颗星星已被接住，正在拖」。
   if (n.grabbed) {
-    const autoPos = notePosition(n, now);
-    // 手指到自主位置的牵引线，表示「我把它拖走了」
-    noFill();
-    stroke(color(0, 212, 255, 90));
-    strokeWeight(2);
-    line(autoPos.x, autoPos.y, pos.x, pos.y);
-
-    // 星星外面套一圈青色光环，表示已接住
     const pulse = 0.5 + 0.5 * sin(millis() / 80);
     noFill();
-    stroke(color(0, 212, 255, 160 + 70 * pulse));
+    stroke(color(0, 212, 255, 150 + 70 * pulse));
     strokeWeight(3);
     circle(pos.x, pos.y, 58 + 8 * pulse);
   }
 
-  // 自主滑行时画拖尾（表示星星自己在动）
-  if (!n.grabbed && !n.judged && p > 0.05) {
+  // ---------- 拖尾：沿【实际轨迹】画，直线星星也正确 ----------
+  if (!n.judged && p > 0.05) {
     const trailSegs = 6;
+    const gw = (tt) => notePosition(n, now - (p - tt) * noteTravel(n));
     for (let k = 1; k <= trailSegs; k++) {
       const tp = constrain(p - k * 0.045, 0, 1);
-      const ti = from + (to - from) * tp;
-      const tp2 = polarPosition(ti, judgeRadius);
+      const tpos = gw(tp);
       const a = 110 * (1 - k / (trailSegs + 1));
       noStroke();
       fill(color(255, 213, 74, a));
-      circle(tp2.x, tp2.y, 20 - k * 2.2);
+      circle(tpos.x, tpos.y, 20 - k * 2.2);
     }
   }
 
@@ -2386,14 +2378,15 @@ function playJudgeSound(type) {
 
   switch (type) {
     case 'perfect':
-      // 双音 + 一击短促高频，清脆有力
+      // 只保留主音（上滑双音）。
+      //
+      // 之前还叠了 2093Hz 和 3136Hz 两个 3~6ms 的极短高频，
+      // 听起来就是「判定后有个短促的哒」——尤其 3136Hz 几乎是个咔哒声。
+      // 玩家反馈这个音很干扰，去掉，只留干净的主音。
       blip(1046, 0.12, 0.42, 'sine', { slideTo: 1568 });
-      blip(2093, 0.06, 0.22, 'sine');
-      blip(3136, 0.03, 0.10, 'triangle');
       break;
     case 'great':
       blip(880, 0.11, 0.36, 'sine', { slideTo: 1046 });
-      blip(1760, 0.04, 0.12, 'triangle');
       break;
     case 'good':
       blip(587, 0.11, 0.32, 'sine');
@@ -2980,18 +2973,22 @@ function checkSlideSwipes(judgeNow) {
       const hitR = judgeRadius * SLIDE_FINGER_RATIO;
       const endHitR = judgeRadius * SLIDE_END_RATIO;
 
-      // ---- 判定用点：只认指尖 ----
+      // ---- 判定用点：腕点 + 任意指尖 ----
       //
-      // 星星是「手指指过去」的动作，所以只认指尖（拇指/食指/中指）。
-      // 腕点不参与 —— 否则手掌随便糊上去也能接，太容易了。
-      const probes = [];
+      // 为什么不能只认指尖：
+      //   屏幕上那个粉色/最大的识别圈是【腕点】，
+      //   玩家自然瞄着它去够终点。但指尖离腕点有 120~160px，
+      //   腕点压到终点时，指尖还在判定半径外 —— 于是尾判永远判不到。
+      //
+      //   实测：腕点在终点、指尖距离 > 100px 时，尾判失败。
+      //   所以腕点必须参与判定，和指尖「任一够近」即可。
+      const probes = [w];
       for (const idx of [4, 8, 12]) {
         const tp = hand.points[idx];
         if (tp && Number.isFinite(tp.x) && Number.isFinite(tp.y)) probes.push(tp);
       }
-      if (!probes.length) continue;
       const nearestTo = (px, py) => {
-        let best = w, bd = Infinity;
+        let best = probes[0], bd = Infinity;
         for (const pr of probes) {
           const dd = dist(pr.x, pr.y, px, py);
           if (dd < bd) { bd = dd; best = pr; }
@@ -3314,13 +3311,20 @@ function applyJudge(note, type, now, opts) {
   updateCombo();
   playComboSound(combo);
 
-  // ---- 特效位置 ----
-  // slide 的尾判要画在终点，不能还用 notePosition（那算的是星星当前位置）
+  // ---- 特效位置：一律画在【判定点】上 ----
+  //
+  // 不用 notePosition。原因：
+  //   tap / hold 飞到判定圈后还会继续外飞并淡出，
+  //   如果特效跟着音符位置画，命中瞬间它就出现在圈外，
+  //   看起来「打中了但特效在很远的地方」。
+  //
+  // 判定点 = 这个音符对应的外圈按键位置，固定不动。
   let pos;
   if (o.atAngle !== undefined) {
     pos = polarPosition(o.atAngle, o.atRadius === undefined ? judgeRadius : o.atRadius);
   } else {
-    pos = notePosition(note, now === undefined ? chartTimeMs() : now);
+    const ang = note.targetAngle !== undefined ? note.targetAngle : note.angle;
+    pos = polarPosition(ang === undefined ? 0 : ang, judgeRadius);
   }
 
   if (typeof HitFX !== 'undefined') {
@@ -3383,7 +3387,13 @@ function completeHold(handId) {
   if (!note) return;
   delete holdTracker[handId];
   playHoldDoneSound();
-  applyJudge(note, note.holdGrade || 'good');
+  // 特效画在【判定点】上，不跟着音符走。
+  // 音符飞到判定圈后会继续外飞，如果还按 notePosition 画，
+  // 命中特效就会飘到圈外面去。
+  applyJudge(note, note.holdGrade || 'good', chartTimeMs(), {
+    atAngle: note.targetAngle,
+    atRadius: judgeRadius,
+  });
 }
 
 /**
