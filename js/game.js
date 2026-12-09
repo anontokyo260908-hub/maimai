@@ -1819,10 +1819,16 @@ function drawDoubleLinks(now) {
 /**
  * 触摸音符（内屏）—— 仿 maimai DX 原版样式。
  *
- * 形状：四个箭头从外侧指向中心小圆。
- *   · 中心圆：固定大小，是「该点这里」的位置标记
- *   · 四个箭头：随判定临近向内收缩，贴到中心圆上的瞬间 = 最佳时机
- *   · 命中后整体闪白 + 一圈扩散
+ * 三重时间提示，都锚在同一个时刻（p = 1 = hitTime）：
+ *   · 中心圆   ：固定大小，是「该点这里」的位置标记
+ *   · 四个箭头 ：从外向内收，收到【尖端正好碰到中心圆】时 = p 1.0
+ *   · 光波     ：从格子边缘往里收的一圈光环，收到【和外圈重合】时 = p 1.0
+ *
+ * 为什么要有光波：
+ *   只靠箭头收缩的话，「碰到圆」和「判定时刻」差 11% 的飞行时间
+ *   （箭尖距离从 21 收到 12，圆半径 13，p=0.889 就碰到了），
+ *   玩家看到箭头贴上圆时其实还没到判定点，很难掐准。
+ *   光波从格子外圈一路收到判定圈，跨度大、贴边的那一刻非常明确。
  *
  * 尺寸参考原版截图（1187x970）：中心圆直径约 22px，
  * 箭头组整体约 90px 宽。换算到本作判定圈 288px，基本 1:1。
@@ -1831,19 +1837,171 @@ const TOUCH_CORE_R = 13;      // 中心圆半径
 // 箭头跨度（离圆心的距离）。取值要保证「箭头 + 箭长」不超过格子外接半径，
 // 否则 V 形箭头会戳到格子外面，看起来不像「在格子中间」。
 //   格子外接半径 ≈ 207 * 0.19 * 0.94 ≈ 37px
-//   跨度 24~14 + 箭长 11~7 = 最外 35~21px，正好在格子内
-// 尺寸要同时满足两件事：
-//   ① 音符（含描边）能完整落在方块里
-//   ② 方块不盖住相邻格（格间距 71px）
-// 所以音符最大外沿控制在 30px → 直径 60，方块取 66。
+//   跨度 21~13 + 箭长 9~6 = 最外 30~19px，正好在格子内
 const TOUCH_ARROW_SPREAD_MAX = 21;
-const TOUCH_ARROW_SPREAD_MIN = 12;
+// 【关键】MIN 必须等于 TOUCH_CORE_R：这样 p=1 时箭尖正好碰在圆上。
+// 之前是 12，比圆半径 13 还小，p=0.889 就「碰」到了 —— 视觉比判定早了 11%。
+const TOUCH_ARROW_SPREAD_MIN = TOUCH_CORE_R;
 const TOUCH_ARROW_LEN_MAX = 9;
 const TOUCH_ARROW_LEN_MIN = 6;
 const TOUCH_CORE_MAX = 46;    // 兼容旧判定逻辑（箭头初始跨度）
 const TOUCH_CORE_MIN = 20;
 
+// ---- 光波：从格子中心向外扩张，扩到【和格子外框完全重合】时 = 判定点 ----
+// 这两个值是「相对格子大小的倍率」：
+//   START 0.42 → 刚出现时是中心附近一个小轮廓（略大于中心圆，看得见）
+//   END   1.00 → 正好和格子边线重合（这一帧就是 p = 1.0 = hitTime）
+const TOUCH_WAVE_START = 0.42;
+const TOUCH_WAVE_END = 1.0;
+
+/**
+ * 触摸格子的形状（和 drawTouchZoneGrid 里画的保持一致）。
+ * 光波要按同样的形状扩张，才能在 p=1 时和格子边线严丝合缝地重合。
+ */
+function touchCellShape(zone) {
+  const z = (zone || 'A').toUpperCase();
+  if (z === 'A') return 'circle';
+  if (z === 'B') return 'hex';
+  return 'square';           // D / E 是方块
+}
+
+/** 在已平移到格子中心的坐标系里，按指定形状画一圈轮廓 */
+function touchShapeOutline(shape, r, ang) {
+  if (shape === 'square') {
+    push();
+    rotate(ang + PI / 4);
+    rect(-r, -r, r * 2, r * 2, 6);
+    pop();
+  } else if (shape === 'circle') {
+    circle(0, 0, r * 1.6);
+  } else {
+    hexPath(0, 0, r, ang);
+  }
+}
+
+/**
+ * 格子外框的「基准半径」，取值和 drawTouchZoneGrid 的 drawCell 完全同源：
+ *   六边形 → 外接半径 s2
+ *   圆形   → s2（轮廓画成直径 s2*1.6）
+ *   方块   → 半边长度
+ * 光波用同一个数扩张，p=1 时才能和格子边线精确重合。
+ */
+function touchCellOuterR(shape, hexR) {
+  const s2 = hexR * 0.94;
+  if (shape === 'square') {
+    const noteR = TOUCH_ARROW_SPREAD_MAX + TOUCH_ARROW_LEN_MAX + 2;
+    const gapHalf = TOUCH_CELL_GAP_PX / 2 - 2;
+    return Math.min(noteR + 2, gapHalf);
+  }
+  return s2;
+}
+
+/** 相邻格间距（卡方块大小用） */
+const TOUCH_CELL_GAP_PX = 71;
+
 /** 画尖顶六边形（顶点在上下，宽 > 高） */
+
+/**
+ * 画一颗触摸音符的「图形部分」（光波 + 中心圆 + 四箭头 + 命中扩散）。
+ *
+ * 坐标系原点必须已经在格子中心（调用方自己 translate 好），
+ * ang 是格子的朝向（六边形要用它对齐边线）。
+ *
+ * 为什么抽出来：
+ *   教程演示里原来抄了一份几乎一样的绘制代码，改判定表现时两处要同步，
+ *   很容易漏一边（光波就是这么漏掉的）。现在只有这一份实现，
+ *   `drawTouchNote`（正式游玩）和 `drawDemo`（教程）都调它。
+ *
+ * @param {string} zone  'A'~'E'，决定格子形状（六边形 / 方块 / 圆）
+ * @param {number} ang   格子朝向
+ * @param {number} pc    进度 0~1（1 = 判定时刻）
+ * @param {boolean} atHit 是否正处于命中瞬间（闪白）
+ * @param {number} fade  整体透明度倍率
+ * @param {number} pulse 0~1 的脉动量
+ */
+function drawTouchGlyph(zone, ang, pc, atHit, fade, pulse) {
+  const shape = touchCellShape(zone);
+  const hexR = TOUCH_HEX_RADIUS * judgeRadius * TOUCH_RADIUS_RATIO;
+  const cellR = touchCellOuterR(shape, hexR);
+
+  // ---------- ① 光波：由内向外扩张，撑满格子 = 判定点 ----------
+  //
+  // 光波用【和格子一样的形状】扩张：
+  //   p=0 → 中心附近一个小轮廓
+  //   p=1 → 正好撑满格子，和格子的边线严丝合缝地重合
+  // 形状完全一致，重合时不会出现「圆套方」那种对不上的感觉。
+  const waveR = cellR * lerp(TOUCH_WAVE_START, TOUCH_WAVE_END, pc);
+  const glow = pc;
+
+  noFill();
+  // 柔光层
+  const soft = atHit ? color(255, 255, 255) : color(255, 213, 74);
+  soft.setAlpha((40 + 115 * glow) * fade);
+  stroke(soft);
+  strokeWeight(atHit ? 9 : 4 + 4 * glow);
+  touchShapeOutline(shape, waveR, ang);
+
+  // 细实线层：位置更精确，玩家瞄这条
+  const crisp = atHit ? color(255, 255, 255) : color(255, 230, 130);
+  crisp.setAlpha((140 + 115 * glow) * fade);
+  stroke(crisp);
+  strokeWeight(atHit ? 3 : 1.4 + 1.1 * glow);
+  touchShapeOutline(shape, waveR, ang);
+
+  // ---------- ② 中心圆 ----------
+  const col = atHit ? color(255, 255, 255) : color(TOUCH_COLOR);
+  col.setAlpha((atHit ? 255 : 225) * fade);
+  noFill();
+  stroke(col);
+  strokeWeight(atHit ? 6 : 4.2);
+  circle(0, 0, TOUCH_CORE_R * 2);
+
+  if (atHit) {
+    noStroke();
+    fill(color(255, 255, 255, 120 + 80 * pulse));
+    circle(0, 0, TOUCH_CORE_R * 1.3);
+  }
+
+  // ---------- ③ 四个箭头，尖端朝圆心 ----------
+  // 尖端距离随进度收缩，p=1 时正好等于中心圆半径 → 尖端刚好碰在圆上
+  const spread = lerp(TOUCH_ARROW_SPREAD_MAX, TOUCH_ARROW_SPREAD_MIN, pc);
+  const arrowLen = lerp(TOUCH_ARROW_LEN_MAX, TOUCH_ARROW_LEN_MIN, pc);
+
+  noFill();
+  stroke(col);
+  strokeWeight(atHit ? 5.4 : 3.8);
+  for (let k = 0; k < 4; k++) {
+    const a = k * PI / 2 - PI / 2;          // -90°, 0°, 90°, 180°
+    const ux = Math.cos(a), uy = Math.sin(a);
+    const nx = -uy, ny = ux;                 // 垂直方向
+
+    const tipD = spread;
+    const baseD = spread + arrowLen;
+    const halfW = arrowLen * 0.42;
+
+    line(ux * baseD, uy * baseD, ux * (tipD + halfW * 0.9), uy * (tipD + halfW * 0.9));
+
+    beginShape();
+    vertex(ux * tipD, uy * tipD);
+    vertex(ux * (baseD - arrowLen * 0.35) + nx * halfW,
+           uy * (baseD - arrowLen * 0.35) + ny * halfW);
+    vertex(ux * (baseD - arrowLen * 0.35) - nx * halfW,
+           uy * (baseD - arrowLen * 0.35) - ny * halfW);
+    endShape(CLOSE);
+  }
+
+  // ---------- ④ 命中扩散 ----------
+  if (atHit) {
+    noFill();
+    stroke(color(255, 255, 255, (130 + 110 * pulse) * fade));
+    strokeWeight(3.4);
+    circle(0, 0, (TOUCH_CORE_R + 26 + 14 * pulse) * 2);
+
+    stroke(color(255, 213, 74, (70 + 60 * pulse) * fade));
+    strokeWeight(2);
+    circle(0, 0, (TOUCH_CORE_R + 40 + 18 * pulse) * 2);
+  }
+}
 
 function drawTouchNote(n, now) {
   const pos = touchZonePosition(n.zone, n.zoneIndex);
@@ -1859,68 +2017,11 @@ function drawTouchNote(n, now) {
 
   const atHit = abs(p - 1) < 0.06;
   const pulse = 0.5 + 0.5 * sin(millis() / 90);
-
-  // 四个箭头从外向内收：p=0 时在最外，p=1 时贴到中心圆上
-    const spread = lerp(TOUCH_ARROW_SPREAD_MAX, TOUCH_ARROW_SPREAD_MIN, constrain(p, 0, 1));
-    const arrowLen = lerp(TOUCH_ARROW_LEN_MAX, TOUCH_ARROW_LEN_MIN, constrain(p, 0, 1));
-
-  const col = atHit ? color(255, 255, 255) : color(TOUCH_COLOR);
-  col.setAlpha((atHit ? 255 : 225) * fade);
+  const pc = constrain(p, 0, 1);
 
   push();
   translate(pos.x, pos.y);
-
-  // ---------- ① 中心圆 ----------
-  noFill();
-  stroke(col);
-  strokeWeight(atHit ? 6 : 4.2);
-  circle(0, 0, TOUCH_CORE_R * 2);
-
-  // 命中时中心填一点，强调「就是现在」
-  if (atHit) {
-    noStroke();
-    fill(color(255, 255, 255, 120 + 80 * pulse));
-    circle(0, 0, TOUCH_CORE_R * 1.3);
-  }
-
-  // ---------- ② 四个箭头（上右下左），尖端朝圆心 ----------
-  noFill();
-  stroke(col);
-  strokeWeight(atHit ? 5.4 : 3.8);
-  for (let k = 0; k < 4; k++) {
-    const a = k * PI / 2 - PI / 2;          // -90°, 0°, 90°, 180°
-    const ux = Math.cos(a), uy = Math.sin(a);
-    const px = -uy, py = ux;                 // 垂直方向
-
-    const tipD = spread;                     // 尖端离圆心的距离
-    const baseD = spread + arrowLen;         // 箭身末端
-    const halfW = arrowLen * 0.42;           // 箭头半边宽
-
-    // 箭身
-    line(ux * baseD, uy * baseD, ux * (tipD + halfW * 0.9), uy * (tipD + halfW * 0.9));
-
-    // 箭头三角
-    beginShape();
-    vertex(ux * tipD, uy * tipD);
-    vertex(ux * (baseD - arrowLen * 0.35) + px * halfW,
-           uy * (baseD - arrowLen * 0.35) + py * halfW);
-    vertex(ux * (baseD - arrowLen * 0.35) - px * halfW,
-           uy * (baseD - arrowLen * 0.35) - py * halfW);
-    endShape(CLOSE);
-  }
-
-  // ---------- ③ 命中扩散（高亮时更粗 + 外层光晕） ----------
-  if (atHit) {
-    noFill();
-    stroke(color(255, 255, 255, (130 + 110 * pulse) * fade));
-    strokeWeight(3.4);
-    circle(0, 0, (TOUCH_CORE_R + 26 + 14 * pulse) * 2);
-
-    stroke(color(255, 213, 74, (70 + 60 * pulse) * fade));
-    strokeWeight(2);
-    circle(0, 0, (TOUCH_CORE_R + 40 + 18 * pulse) * 2);
-  }
-
+  drawTouchGlyph(n.zone, pos.ang, pc, atHit, fade, pulse);
   pop();
 }
 

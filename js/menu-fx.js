@@ -1,26 +1,42 @@
 /**
- * 首页特效：彩色粒子糅合 + 手势悬停
+ * 首页特效：潮汐丝状粒子 + 手势拨水 + 按钮悬停
  * ---------------------------------------------------------------------------
  * 只在 #menu 里跑，进游戏后完全停下（不占 CPU）。
  *
- * 两块内容：
- *   ① 粒子糅合 —— 一群彩色光点缓慢流动；靠近彼此时互相吸引、连线、
- *      色相逐渐趋同，看起来像「两团颜色揉在一起」。颜色直接用 HSL 全色环，
- *      不锁主题色 —— 深色底上更容易出彩。
- *   ② 手势悬停 —— 手掌位置落在某个按钮的感应区里，就把那个按钮点亮。
- *      摄像头和手势模型都就绪后才生效；没就绪时面板会提示还差什么。
+ * 视觉：
+ *   细到 1~2px 的丝状粒子，成排铺满画面，整体是几股叠加的正弦潮浪。
+ *   颜色走 HSL 全色环，沿 x 方向缓慢偏色 —— 同一排里颜色是渐变的，
+ *   叠加后就是一条条彩色细丝，而不是一颗颗光斑。
  *
- * 粒子用预渲染的光斑贴图绘制，避开了每帧 createRadialGradient 和 shadowBlur
- * 这两条最贵的路径 —— 110 个粒子在 60fps 下毫无压力。
+ * 手感：
+ *   手掌划过时，会往一张「速度场」里注入冲量，附近粒子被带着走、
+ *   打个旋再慢慢回弹到原来的浪线上 —— 就是拨开水面又合拢的感觉。
+ *   速度场自己会衰减，所以手停下来水面会很快平静。
+ *
+ * 性能：
+ *   粒子按色相分 24 桶批量描边（一趟只设一次 strokeStyle），
+ *   1600 颗粒子 + 每颗一段拖尾，60fps 没问题。
  */
 const MenuFX = (function () {
   'use strict';
 
-  const COUNT = 110;          // 粒子数：够密，又不至于糊成一团
-  const LINK_DIST = 116;      // 两个粒子多近算「糅在一起」
-  const HOVER_PAD = 46;       // 按钮感应区比按钮本身外扩多少像素
-  const SPRITE_N = 24;        // 全色环切成 24 份做贴图
-  const SPRITE_PX = 64;
+  // ---- 场景参数 ----
+  const COUNT = 1600;          // 粒子总数：够密才有「丝」的感觉
+  const HOVER_PAD = 46;        // 按钮感应区比按钮本身外扩多少像素
+
+  // ---- 潮浪 ----
+  const ROWS = 26;             // 潮浪排数（每排一堆粒子，垂直方向上错开）
+  const WAVE_AMP = 26;         // 主浪振幅
+  const WAVE_AMP2 = 14;        // 次级浪振幅（叠加出干涉感）
+  const DRIFT_SPEED = 1.0;     // 整体横流速度
+
+  // ---- 拨水 ----
+  const GRID_COLS = 34;        // 速度场分格
+  const GRID_ROWS = 20;
+  const GRID_DECAY = 0.90;     // 每帧速度场衰减（越小平静得越快）
+  const HAND_PUSH = 2.4;       // 手注入冲量的强度
+  const SPRING = 0.012;        // 位移回弹的弹簧系数
+  const DAMP = 0.94;           // 位移速度阻尼
 
   let canvas = null;
   let ctx = null;
@@ -29,13 +45,15 @@ const MenuFX = (function () {
   let dpr = 1;
 
   let parts = [];
-  let sprites = [];
-  let hand = null;            // { x, y } 当前手掌位置；null = 没识别到
-  let hotBtnId = null;        // 当前被手悬停的按钮 id
+  let grid = null;             // 速度场（GRID_COLS * GRID_ROWS * 2）
+  let prevHand = null;         // 上一帧的手位置，用来算手的「划动速度」
+  let hand = null;             // { x, y } 当前手掌位置；null = 没识别到
+
+  let hotBtnId = null;         // 当前被手悬停的按钮 id
   let running = false;
   let rafId = 0;
   let lastT = 0;
-  let phase = 0;              // 流动相位，让整体缓慢变化
+  let phase = 0;
   let statusAcc = 0;
 
   // -------------------------------------------------------------------------
@@ -43,7 +61,6 @@ const MenuFX = (function () {
   // -------------------------------------------------------------------------
   function el(id) { return document.getElementById(id); }
 
-  /** 安全读 game.js 里的顶层 let 绑定（TDZ / 未定义都吞掉） */
   function safe(fn, dflt) {
     try { return fn(); } catch (e) { return dflt; }
   }
@@ -56,218 +73,259 @@ const MenuFX = (function () {
   function rand(a, b) { return a + Math.random() * (b - a); }
 
   // -------------------------------------------------------------------------
-  // 预渲染：全色环切 24 份的柔光斑
+  // 初始化粒子 / 速度场
   // -------------------------------------------------------------------------
-  function makeSprites() {
-    sprites = [];
-    for (let i = 0; i < SPRITE_N; i++) {
-      const hue = (i / SPRITE_N) * 360;
-      const c = document.createElement('canvas');
-      c.width = SPRITE_PX;
-      c.height = SPRITE_PX;
-      const g = c.getContext('2d');
-      const half = SPRITE_PX / 2;
-      const grad = g.createRadialGradient(half, half, 0, half, half, half);
-      // 中心偏白 → 中段上色 → 边缘透明，叠在 'lighter' 上就是「光」
-      grad.addColorStop(0.00, 'hsla(' + hue + ', 100%, 88%, 1)');
-      grad.addColorStop(0.28, 'hsla(' + hue + ', 100%, 68%, 0.72)');
-      grad.addColorStop(0.62, 'hsla(' + hue + ', 92%, 58%, 0.28)');
-      grad.addColorStop(1.00, 'hsla(' + hue + ', 90%, 55%, 0)');
-      g.fillStyle = grad;
-      g.fillRect(0, 0, SPRITE_PX, SPRITE_PX);
-      sprites.push(c);
-    }
-  }
-
-  // -------------------------------------------------------------------------
-  // 粒子
-  // -------------------------------------------------------------------------
-  function spawn(n) {
-    for (let i = 0; i < n; i++) {
-      parts.push({
-        x: rand(0, W),
-        y: rand(0, H),
-        vx: rand(-0.28, 0.28),
-        vy: rand(-0.28, 0.28),
-        hue: rand(0, 360),
-        // 色相漂移速度：让每个点自己慢慢变色，整体就不会只有几种颜色
-        hueV: rand(-0.09, 0.09),
-        r: rand(9, 26),          // 光斑半径（绘制尺寸 = r * 4）
-        a: rand(0.30, 0.72),     // 基础透明度
-        ph: rand(0, Math.PI * 2),
-      });
-    }
-  }
-
   function resetParticles() {
     parts = [];
-    spawn(COUNT);
+    const perRow = Math.ceil(COUNT / ROWS);
+    for (let r = 0; r < ROWS; r++) {
+      const y0 = (r + 0.5) / ROWS * H;
+      // 每排的浪相位错开，叠起来才像一片海而不是同心波
+      const ph = r * 0.9;
+      const hueBase = (r / ROWS) * 300 + 20;   // 每排一个基础色，整体形成色带
+
+      for (let i = 0; i < perRow; i++) {
+        parts.push({
+          // 横向均匀撒开，加一点随机抖动，避免看出"格子"
+          x: (i / perRow) * (W + 240) - 120 + rand(-6, 6),
+          y0: y0 + rand(-9, 9),
+          row: r,
+          ph,
+          amp: WAVE_AMP * rand(0.55, 1.25),
+          amp2: WAVE_AMP2 * rand(0.4, 1.1),
+          k1: rand(0.0042, 0.0062),
+          k2: rand(0.0085, 0.0130),
+          w1: rand(0.55, 0.95),
+          w2: rand(-1.1, -0.55),
+          hueBase,
+          hueJit: rand(-14, 14),
+          // 位移（从浪线上的偏移）与速度 —— 拨水就是改这两个量
+          ox: 0, oy: 0, vx: 0, vy: 0,
+          // 亮度与粗细
+          bright: rand(0.55, 1.0),
+          width: rand(0.7, 1.9),
+        });
+      }
+    }
+    // 打乱绘制顺序，避免同排粒子永远一起画（视觉上更自然）
+    for (let i = parts.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const t = parts[i]; parts[i] = parts[j]; parts[j] = t;
+    }
   }
 
-  /**
-   * 流场：两层正弦叠加，近似 curl noise 的效果，但便宜得多。
-   * 粒子顺着这个场漂，看起来像有暗流在推。
-   */
-  function flow(x, y, t) {
-    const a = Math.sin(x * 0.0037 + t * 0.55) + Math.cos(y * 0.0041 - t * 0.42);
-    const b = Math.cos(x * 0.0031 - t * 0.47) + Math.sin(y * 0.0036 + t * 0.51);
-    return { x: a * 0.5, y: b * 0.5 };
+  function resetGrid() {
+    grid = new Float32Array(GRID_COLS * GRID_ROWS * 2);
   }
 
+  // -------------------------------------------------------------------------
+  // 速度场（手划过留下的水流）
+  // -------------------------------------------------------------------------
+  function gridIndexAt(x, y) {
+    const gx = Math.floor(x / W * GRID_COLS);
+    const gy = Math.floor(y / H * GRID_ROWS);
+    if (gx < 0 || gy < 0 || gx >= GRID_COLS || gy >= GRID_ROWS) return -1;
+    return (gy * GRID_COLS + gx) * 2;
+  }
+
+  /** 把手这一帧的移动量灌进附近格子 */
+  function injectHand(handNow) {
+    if (!handNow) return;
+    if (!prevHand) { prevHand = { x: handNow.x, y: handNow.y }; return; }
+
+    const dx = handNow.x - prevHand.x;
+    const dy = handNow.y - prevHand.y;
+    const speed = Math.hypot(dx, dy);
+    prevHand = { x: handNow.x, y: handNow.y };
+
+    // 手几乎没动：不搅动（否则停着也会一直荡）
+    if (speed < 0.6) return;
+
+    // 影响范围：手周围若干个格子
+    const R = 90;
+    const gx0 = Math.max(0, Math.floor((handNow.x - R) / W * GRID_COLS));
+    const gx1 = Math.min(GRID_COLS - 1, Math.floor((handNow.x + R) / W * GRID_COLS));
+    const gy0 = Math.max(0, Math.floor((handNow.y - R) / H * GRID_ROWS));
+    const gy1 = Math.min(GRID_ROWS - 1, Math.floor((handNow.y + R) / H * GRID_ROWS));
+
+    const cellW = W / GRID_COLS;
+    const cellH = H / GRID_ROWS;
+
+    for (let gy = gy0; gy <= gy1; gy++) {
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const cx = (gx + 0.5) * cellW;
+        const cy = (gy + 0.5) * cellH;
+        const d = Math.hypot(cx - handNow.x, cy - handNow.y);
+        if (d > R) continue;
+
+        const w = (1 - d / R);
+        const k = (gy * GRID_COLS + gx) * 2;
+
+        // 顺着手的移动方向推，同时给一个切向分量 —— 这样是「拨水」不是「吹风」
+        const nx = dx / speed, ny = dy / speed;
+        grid[k]     += (nx * 0.75 - ny * 0.65) * w * w * speed * HAND_PUSH * 0.06;
+        grid[k + 1] += (ny * 0.75 + nx * 0.65) * w * w * speed * HAND_PUSH * 0.06;
+      }
+    }
+  }
+
+  function stepGrid() {
+    for (let i = 0; i < grid.length; i++) grid[i] *= GRID_DECAY;
+  }
+
+  /** 取某点的水流速度（双线性太重，直接用最近格子，视觉上够） */
+  function sampleGrid(x, y) {
+    const i = gridIndexAt(x, y);
+    if (i < 0) return null;
+    return { x: grid[i], y: grid[i + 1] };
+  }
+
+  // -------------------------------------------------------------------------
+  // 每帧推进
+  // -------------------------------------------------------------------------
   function step(dt) {
-    const t = phase;
-    const k = Math.min(dt / 16.67, 2.2);   // 按帧时长归一化，掉帧也不会乱飞
+    const k = Math.min(dt / 16.67, 2.4);
+    phase += dt * 0.001;
+
+    stepGrid();
 
     for (let i = 0; i < parts.length; i++) {
       const p = parts[i];
 
-      // ---- ① 顺流漂移 ----
-      const f = flow(p.x, p.y, t);
-      p.vx += f.x * 0.012 * k;
-      p.vy += f.y * 0.012 * k;
+      // ---- ① 基础位置：几股正弦叠加的潮浪 ----
+      // 横流：整排慢慢往右走，出画面从左边补进来
+      p.x += DRIFT_SPEED * dt * 0.06;
+      if (p.x > W + 140) p.x = -140;
 
-      // ---- ② 被手掌吸引 + 绕着手打转 ----
-      // 这一段是「糅合」观感的主要来源：手一靠近，周围的光点就被卷进来，
-      // 一边被吸、一边绕着转，像在把颜色揉成一团。
-      if (hand) {
-        const dx = hand.x - p.x;
-        const dy = hand.y - p.y;
-        const d2 = dx * dx + dy * dy;
-        const R = 280;
-        if (d2 < R * R && d2 > 1) {
-          const d = Math.sqrt(d2);
-          const w = 1 - d / R;
-          const pull = w * w * 0.9;
-          p.vx += (dx / d) * pull * k;
-          p.vy += (dy / d) * pull * k;
-          // 切向分量：吸进来的同时带一点旋转，避免全部怼在一点上
-          p.vx += (-dy / d) * pull * 0.75 * k;
-          p.vy += (dx / d) * pull * 0.75 * k;
-        }
+      const bx = p.x;
+      const by = p.y0
+        + Math.sin(bx * p.k1 + phase * p.w1 + p.ph) * p.amp
+        + Math.sin(bx * p.k2 + phase * p.w2 - p.ph * 1.7) * p.amp2;
+
+      // ---- ② 被水流带着走 ----
+      const g = sampleGrid(bx + p.ox, by + p.oy);
+      if (g) {
+        p.vx += g.x * k * 0.55;
+        p.vy += g.y * k * 0.55;
       }
 
-      // ---- ③ 阻尼 + 保底速度 ----
-      p.vx *= 0.982;
-      p.vy *= 0.982;
-      const sp = Math.hypot(p.vx, p.vy);
-      const MAXV = 3.4;
-      if (sp > MAXV) { p.vx = p.vx / sp * MAXV; p.vy = p.vy / sp * MAXV; }
-      _sp[i] = sp;
+      // ---- ③ 弹簧回位：水面会自己合拢 ----
+      p.vx -= p.ox * SPRING * k;
+      p.vy -= p.oy * SPRING * k;
 
-      p.x += p.vx * k;
-      p.y += p.vy * k;
+      p.vx *= DAMP;
+      p.vy *= DAMP;
 
-      // ---- ④ 色相自己慢慢走 ----
-      p.hue = (p.hue + p.hueV * k + 360) % 360;
+      // 位移别太大，否则浪线会被扯烂
+      const MAXOFF = 46;
+      p.ox += p.vx * k;
+      p.oy += p.vy * k;
+      if (p.ox > MAXOFF) { p.ox = MAXOFF; p.vx *= -0.3; }
+      else if (p.ox < -MAXOFF) { p.ox = -MAXOFF; p.vx *= -0.3; }
+      if (p.oy > MAXOFF) { p.oy = MAXOFF; p.vy *= -0.3; }
+      else if (p.oy < -MAXOFF) { p.oy = -MAXOFF; p.vy *= -0.3; }
 
-      // ---- ⑤ 边界回卷（出画面就从对面进来，永远不会空场）----
-      const pad = 40;
-      if (p.x < -pad) p.x = W + pad;
-      else if (p.x > W + pad) p.x = -pad;
-      if (p.y < -pad) p.y = H + pad;
-      else if (p.y > H + pad) p.y = -pad;
-    }
-
-    // ---- ⑥ 粒子之间：互相吸引 + 连线 + 色相趋同 ----
-    // 110 个点 = 5995 对，每帧跑一遍完全够用。
-    const n = parts.length;
-    for (let i = 0; i < n; i++) {
-      const a = parts[i];
-      for (let j = i + 1; j < n; j++) {
-        const b = parts[j];
-        let dx = b.x - a.x;
-        let dy = b.y - a.y;
-        const d2 = dx * dx + dy * dy;
-        if (d2 > LINK_DIST * LINK_DIST || d2 < 0.01) continue;
-
-        const d = Math.sqrt(d2);
-        const w = 1 - d / LINK_DIST;
-
-        // 轻微互吸 —— 这是「糅合」而不是「弹开」的关键
-        const pull = w * w * 0.045 * k;
-        dx /= d; dy /= d;
-        a.vx += dx * pull; a.vy += dy * pull;
-        b.vx -= dx * pull; b.vy -= dy * pull;
-
-        // 色相缓慢趋同：两团颜色揉在一起，中间色会过渡出来
-        const hueGap = ((b.hue - a.hue + 540) % 360) - 180;
-        const mix = w * 0.022 * k;
-        a.hue = (a.hue + hueGap * mix + 360) % 360;
-        b.hue = (b.hue - hueGap * mix + 360) % 360;
-
-        // 连线：越近越亮，叠在 'lighter' 上像一条发光的丝
-        if (d < LINK_DIST * 0.82) {
-          const la = w * w * 0.30 * Math.min(a.a, b.a);
-          ctx.strokeStyle = 'hsla(' + ((a.hue + b.hue) / 2) + ', 100%, 70%, ' + la + ')';
-          ctx.lineWidth = 0.5 + w * 1.5;
-          ctx.beginPath();
-          ctx.moveTo(a.x, a.y);
-          ctx.lineTo(b.x, b.y);
-          ctx.stroke();
-        }
-      }
+      // 存下这一帧的最终位置，绘制时用
+      p.dx = bx + p.ox;
+      p.dy = by + p.oy;
     }
   }
 
-  // 速度缓存：step 里写、draw 里读，避免重复开方
-  const _sp = new Float32Array(512);
+  // -------------------------------------------------------------------------
+  // 绘制
+  // -------------------------------------------------------------------------
+  const HUE_BUCKETS = 24;
 
   function draw() {
     ctx.clearRect(0, 0, W, H);
 
-    // 'lighter' 让所有光斑叠加成「加色混合」——
-    // 两团颜色重叠的地方会自动变亮、变色，这正是「糅合」想要的观感。
+    // 丝状粒子必须用加色混合，重叠处才会自然变亮成高光
     ctx.globalCompositeOperation = 'lighter';
+    ctx.lineCap = 'round';
 
-    for (let i = 0; i < parts.length; i++) {
-      const p = parts[i];
-      // 速度越快越亮，粒子动起来更有生命力
-      const boost = 1 + Math.min(_sp[i] || 0, 3) * 0.18;
-      const idx = Math.floor(p.hue / 360 * SPRITE_N) % SPRITE_N;
-      const size = p.r * 4 * boost;
-      ctx.globalAlpha = Math.min(1, p.a * boost) * 0.9;
-      ctx.drawImage(sprites[idx], p.x - size / 2, p.y - size / 2, size, size);
+    // 按色相分桶，每桶一条 Path —— 1600 次 strokeStyle 降到 24 次
+    const paths = [];
+    const widths = [];
+    for (let b = 0; b < HUE_BUCKETS; b++) {
+      paths.push(new Path2D());
+      widths.push(0);
     }
 
-    ctx.globalAlpha = 1;
-    ctx.globalCompositeOperation = 'source-over';
+    const n = parts.length;
+    for (let i = 0; i < n; i++) {
+      const p = parts[i];
+      const x = p.dx;
+      const y = p.dy;
+      if (x < -160 || x > W + 160 || y < -80 || y > H + 80) continue;
 
-    drawHandCursor();
+      // 颜色：基础色 + 沿 x 缓慢偏色 + 随时间流动
+      let hue = p.hueBase + p.hueJit + x * 0.045 + phase * 6;
+      hue = ((hue % 360) + 360) % 360;
+
+      // 亮度：位移越大越亮（被拨开的地方会发亮，像水花）
+      const off = Math.hypot(p.ox, p.oy);
+      const lift = Math.min(off / 26, 1);
+      const bright = p.bright * (0.55 + 0.75 * lift);
+
+      const bucket = Math.floor(hue / 360 * HUE_BUCKETS) % HUE_BUCKETS;
+      const path = paths[bucket];
+
+      // 拖尾：沿运动方向拉一小段，形成"丝"
+      const seg = 5 + lift * 16;
+      const vlen = Math.hypot(p.vx, p.vy) || 1;
+      const tx = (p.vx / vlen) * seg;
+      const ty = (p.vy / vlen) * seg;
+
+      path.moveTo(x, y);
+      path.lineTo(x - tx, y - ty);
+
+      // 桶内取最大亮度当这一批的透明度（宁亮勿暗，视觉上更通透）
+      if (bright > widths[bucket]) widths[bucket] = bright;
+    }
+
+    for (let b = 0; b < HUE_BUCKETS; b++) {
+      if (widths[b] <= 0) continue;
+      const hue = (b + 0.5) / HUE_BUCKETS * 360;
+      ctx.strokeStyle = 'hsla(' + hue + ', 92%, 68%, ' + (widths[b] * 0.55).toFixed(3) + ')';
+      ctx.lineWidth = 1.15;
+      ctx.stroke(paths[b]);
+    }
+
+    // ---- 手部：一层很淡的水纹，提示"这里能被拨动" ----
+    drawHandRipple();
+
+    ctx.globalCompositeOperation = 'source-over';
   }
 
-  function drawHandCursor() {
+  function drawHandRipple() {
     if (!hand) return;
-    const pulse = 0.5 + 0.5 * Math.sin(performance.now() / 260);
-    const R = hotBtnId ? 30 + pulse * 6 : 24 + pulse * 4;
+    const t = performance.now() / 1000;
 
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
 
-    // 外圈光晕
-    const g = ctx.createRadialGradient(hand.x, hand.y, 0, hand.x, hand.y, R * 2.2);
-    g.addColorStop(0, 'rgba(120, 230, 255, 0.30)');
-    g.addColorStop(1, 'rgba(120, 230, 255, 0)');
+    // 手周围一圈很淡的光，不抢粒子
+    const R = 70;
+    const g = ctx.createRadialGradient(hand.x, hand.y, 0, hand.x, hand.y, R);
+    g.addColorStop(0, 'rgba(130, 225, 255, 0.10)');
+    g.addColorStop(0.55, 'rgba(90, 190, 255, 0.05)');
+    g.addColorStop(1, 'rgba(90, 190, 255, 0)');
     ctx.fillStyle = g;
     ctx.beginPath();
-    ctx.arc(hand.x, hand.y, R * 2.2, 0, Math.PI * 2);
+    ctx.arc(hand.x, hand.y, R, 0, Math.PI * 2);
     ctx.fill();
 
-    ctx.restore();
+    // 两道扩散的水纹，跟着手走
+    for (let i = 0; i < 2; i++) {
+      const ph = ((t * 0.9 + i * 0.5) % 1);
+      const rr = 16 + ph * 54;
+      ctx.strokeStyle = 'rgba(150, 235, 255, ' + (0.20 * (1 - ph)).toFixed(3) + ')';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.arc(hand.x, hand.y, rr, 0, Math.PI * 2);
+      ctx.stroke();
+    }
 
-    // 准心：和游戏里的手部标识风格一致
-    ctx.save();
-    ctx.strokeStyle = hotBtnId ? 'rgba(255, 213, 74, 0.95)' : 'rgba(0, 212, 255, 0.8)';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(hand.x, hand.y, R, 0, Math.PI * 2);
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.moveTo(hand.x - 13, hand.y);
-    ctx.lineTo(hand.x + 13, hand.y);
-    ctx.moveTo(hand.x, hand.y - 13);
-    ctx.lineTo(hand.x, hand.y + 13);
-    ctx.stroke();
     ctx.restore();
   }
 
@@ -293,12 +351,10 @@ const MenuFX = (function () {
     }
 
     if (found !== hotBtnId) {
-      // 摘掉旧的
       if (hotBtnId) {
         const old = el(hotBtnId);
         if (old) old.classList.remove('hand-hover');
       }
-      // 挂上新的
       if (found) {
         const nw = el(found);
         if (nw) nw.classList.add('hand-hover');
@@ -365,7 +421,6 @@ const MenuFX = (function () {
   function loop(now) {
     rafId = requestAnimationFrame(loop);
     if (!menuVisible()) {
-      // 不在首页就彻底不干活；顺手把手悬停状态清干净
       if (hotBtnId) {
         const b = el(hotBtnId);
         if (b) b.classList.remove('hand-hover');
@@ -377,8 +432,8 @@ const MenuFX = (function () {
 
     const dt = lastT ? Math.min(now - lastT, 60) : 16.67;
     lastT = now;
-    phase += dt * 0.001;
 
+    injectHand(hand);
     step(dt);
     draw();
     updateHover();
@@ -390,12 +445,19 @@ const MenuFX = (function () {
   // -------------------------------------------------------------------------
   // 对外
   // -------------------------------------------------------------------------
-  /** game.js 每帧把识别到的手传进来（没有就传空数组） */
   function setHands(hands) {
-    if (!hands || !hands.length) { hand = null; return; }
+    if (!hands || !hands.length) {
+      hand = null;
+      prevHand = null;
+      return;
+    }
     const h = hands[0];
     const p = h && h.points && h.points[0];
-    if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y)) { hand = null; return; }
+    if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y)) {
+      hand = null;
+      prevHand = null;
+      return;
+    }
     hand = { x: p.x, y: p.y };
   }
 
@@ -405,11 +467,14 @@ const MenuFX = (function () {
     ctx = canvas.getContext('2d');
     if (!ctx) return false;
 
-    makeSprites();
     resize();
+    resetGrid();
     resetParticles();
     renderStatus();
-    window.addEventListener('resize', resize);
+    window.addEventListener('resize', function () {
+      resize();
+      resetParticles();     // 尺寸变了重新铺浪线
+    });
 
     if (!running) {
       running = true;
@@ -424,7 +489,6 @@ const MenuFX = (function () {
     running = false;
   }
 
-  // 脚本可能在 DOM 之前执行，等 DOM 就绪再初始化
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', init);
   } else {

@@ -144,11 +144,11 @@ const Tutorial = (function () {
       title: '第五课 · 触摸 TOUCH',
       icon: '▢',
       tint: '#00d4ff',
-      desc: '用手掌盖住内侧的高亮箭头',
+      desc: '用手掌盖住内侧的光波',
       short: '触摸',
       tips: [
-        '圆盘<b>内侧</b>会出现<b>高亮黄色箭头</b>',
-        '在<b>箭头</b>即将<b>抵达中心</b>时，用<b>手掌</b>盖住它',
+        '圆盘<b>内侧</b>的六边形格里，会出现<b>黄色箭头</b>和一圈<b>光波</b>',
+        '等<b>光波涨满、和格子边线重合</b>的那一瞬间，用<b>手掌</b>盖住它',
       ],
       passNeed: 4,
       pattern: [
@@ -642,7 +642,7 @@ const Tutorial = (function () {
       const px = pos.x;
       const py = pos.y;
 
-      // 演示时间轴：phase 0 → 1，到 DEMO_HIT_AT 时箭头贴到中心圆
+      // 演示时间轴：phase 0 → 1，到 DEMO_HIT_AT 时箭头贴到中心圆、光波撑满格子
       const pIn = constrain(phase / DEMO_HIT_AT, 0, 1);
       const atHit = abs(phase - DEMO_HIT_AT) < 0.06;
 
@@ -655,62 +655,15 @@ const Tutorial = (function () {
         progress: pIn,
       };
 
-      const spread = lerp(TOUCH_ARROW_SPREAD_MAX, TOUCH_ARROW_SPREAD_MIN, pIn);
-      const arrowLen = lerp(TOUCH_ARROW_LEN_MAX, TOUCH_ARROW_LEN_MIN, pIn);
-      // 和正式游玩一致：黄色（TOUCH_COLOR），高亮时白色
-      const col = atHit ? color(255, 255, 255) : color(TOUCH_COLOR);
       const pulse = 0.5 + 0.5 * sin(elapsed / 90);
 
+      // 用和正式游玩【完全同一个函数】绘制 —— 光波、中心圆、箭头、命中扩散
+      // 全部由 drawTouchGlyph 负责，演示里就不会再和实际手感脱节。
       push();
       translate(px, py);
-
-      // ---- 中心圆 ----
-      noFill();
-      stroke(col);
-      strokeWeight(atHit ? 6 : 4.2);
-      circle(0, 0, TOUCH_CORE_R * 2);
-
-      if (atHit) {
-        noStroke();
-        fill(color(255, 255, 255, 120 + 80 * pulse));
-        circle(0, 0, TOUCH_CORE_R * 1.3);
+      if (typeof drawTouchGlyph === 'function') {
+        drawTouchGlyph(touchItem.zone, pos.ang, pIn, atHit, 1, pulse);
       }
-
-      // ---- 四个箭头 ----
-      noFill();
-      stroke(col);
-      strokeWeight(atHit ? 5.4 : 3.8);
-      for (let k = 0; k < 4; k++) {
-        const a = k * PI / 2 - PI / 2;
-        const ux = Math.cos(a), uy = Math.sin(a);
-        const nx = -uy, ny = ux;
-        const tipD = spread;
-        const baseD = spread + arrowLen;
-        const halfW = arrowLen * 0.42;
-
-        line(ux * baseD, uy * baseD, ux * (tipD + halfW * 0.9), uy * (tipD + halfW * 0.9));
-
-        beginShape();
-        vertex(ux * tipD, uy * tipD);
-        vertex(ux * (baseD - arrowLen * 0.35) + nx * halfW,
-               uy * (baseD - arrowLen * 0.35) + ny * halfW);
-        vertex(ux * (baseD - arrowLen * 0.35) - nx * halfW,
-               uy * (baseD - arrowLen * 0.35) - ny * halfW);
-        endShape(CLOSE);
-      }
-
-      if (atHit) {
-        // 高亮时：更粗的扩散圈 + 外层光晕，让「就是现在」非常明显
-        noFill();
-        stroke(color(255, 255, 255, 130 + 110 * pulse));
-        strokeWeight(3.4);
-        circle(0, 0, (TOUCH_CORE_R + 26 + 14 * pulse) * 2);
-
-        stroke(color(255, 213, 74, 70 + 60 * pulse));
-        strokeWeight(2);
-        circle(0, 0, (TOUCH_CORE_R + 40 + 18 * pulse) * 2);
-      }
-
       pop();
 
       // 重合时放一次特效
