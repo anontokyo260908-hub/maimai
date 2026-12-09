@@ -97,9 +97,52 @@ const Background = (function () {
    */
   const EXT_CANDIDATES = ['.png', '.jpg', '.jpeg', '.webp'];
 
+  /** 是不是完整的 http(s) 地址（而不是本地基名） */
+  function isRemoteUrl(u) {
+    return /^https?:\/\//i.test(String(u || ''));
+  }
+
+  /**
+   * 把一个曲绘配置展开成「按优先级排好的候选地址」。
+   *
+   * 支持两种写法：
+   *   远程 URL   'https://res.cloudinary.com/.../xxx.jpg'
+   *               → 只用它自己（CDN 上已经有确定文件名，不能瞎试扩展名）
+   *   本地基名   'assets/jackets/shenhai'
+   *               → 依次试 .png / .jpg / .jpeg / .webp
+   *
+   * 远程加载失败时，如果给了本地兜底路径，会退回去用本地图。
+   * 这样 CDN 抽风（或被墙）的时候画面不会开天窗。
+   */
+  function jacketCandidates(spec, fallback) {
+    const out = [];
+    if (!spec) {
+      // 没有主地址，直接用兜底
+      if (fallback) out.push.apply(out, localCandidates(fallback));
+      return out;
+    }
+    if (isRemoteUrl(spec)) {
+      out.push(spec);
+      if (fallback && !isRemoteUrl(fallback)) {
+        out.push.apply(out, localCandidates(fallback));
+      }
+    } else {
+      out.push.apply(out, localCandidates(spec));
+    }
+    return out;
+  }
+
+  function localCandidates(stem0) {
+    const stem = String(stem0).replace(/\.(png|jpe?g|webp|gif|bmp)$/i, '');
+    return EXT_CANDIDATES.map(function (ext) { return stem + ext; });
+  }
+
   function tryLoadOne(url) {
     return new Promise((resolve) => {
       const el = new Image();
+      // 远程图带上 crossOrigin，曲绘画进 canvas 后不会污染它。
+      // 本地 file:// 下的图片没有 CORS 头，设了反而会失败，所以只对远程地址设。
+      if (isRemoteUrl(url)) el.crossOrigin = 'anonymous';
       el.onload = () => resolve(el);
       el.onerror = () => resolve(null);
       el.src = url;
@@ -113,17 +156,21 @@ const Background = (function () {
    * 所以 CHART_SOURCES 里写 "assets/jackets/shenhai"（不带扩展名）即可，
    * 你放 shenhai.png 还是 shenhai.jpg 都能认出来。
    */
-  async function load(url) {
-    if (!url) return Promise.resolve(false);
-    if (url === currentUrl && imgReady) return Promise.resolve(true);
+  /**
+   * @param {string} url 曲绘地址：远程 URL 或本地基名
+   * @param {string} [fallback] 远程失败时退回的本地基名
+   */
+  async function load(url, fallback) {
+    if (!url && !fallback) return Promise.resolve(false);
+    const cacheKey = url + '|' + (fallback || '');
+    if (cacheKey === currentUrl && imgReady) return Promise.resolve(true);
 
-    currentUrl = url;
+    currentUrl = cacheKey;
     imgReady = false;
 
-    const base = url.replace(/\.(png|jpe?g|webp|gif|bmp)$/i, '');
+    const candidates = jacketCandidates(url, fallback);
     const tried = [];
-    for (const ext of EXT_CANDIDATES) {
-      const candidate = base + ext;
+    for (const candidate of candidates) {
       if (tried.includes(candidate)) continue;
       tried.push(candidate);
       const el = await tryLoadOne(candidate);
@@ -581,6 +628,7 @@ const Background = (function () {
   }
 
   return {
+    jacketCandidates, isRemoteUrl,
     load, setProgress, setDim, drawBackdrop, drawDiscArt, drawWave,
     ready, hasArt, getProgress, invalidate,
     /** 调试用：查看当前点亮状态（不参与游戏逻辑） */

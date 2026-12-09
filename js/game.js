@@ -60,20 +60,29 @@ let chartNeedsReload = false;       // 教程退出后谱面被清空，开局�
 let chartCache = null;              // 上次成功载入的谱面副本 { index, notes, info }
 let countInPending = false;         // 开场鼓点进行中，音乐还没开始
 
+// ---- 曲绘 ----
+// jacket 支持两种写法：
+//   'https://...'  → 直接当远程图加载（推荐，CDN 比本地快，也不占仓库体积）
+//   'assets/...'   → 本地基名，自动试 png/jpg/jpeg/webp
+// jacketLocal 是兜底：远程图崩了（CDN 抽风 / 被墙 / 断网）就退回本地这张，
+// 保证画面不会开天窗。
+const JACKET_SHENHAI = 'https://res.cloudinary.com/nhy8dtin/image/upload/v1796801413/lfkrxvrjqhxiqsydpl4e.jpg';
+const JACKET_SHENHAI_LOCAL = 'assets/jackets/shenhai';
+
 // 谱面来源（可在设置里换）
-// jacket：这首歌的曲绘路径。放一张图片到 assets/jackets/ 下，改这里即可。
-//         没有图片时会自动用程序生成的占位背景，不影响游玩。
 const CHART_SOURCES = [
   {
     url: 'assets/charts/10315_深海少女DX/maidata.txt', level: 3,
     name: '深海少女 DX · lv6.5',
-    jacket: 'assets/jackets/shenhai',
+    jacket: JACKET_SHENHAI,
+    jacketLocal: JACKET_SHENHAI_LOCAL,
     lv: '6.5', diff: 'advanced', diffLabel: '高级',
   },
   {
     url: 'assets/charts/10315_深海少女DX/maidata.txt', level: 4,
     name: '深海少女 DX · lv9.5',
-    jacket: 'assets/jackets/shenhai',
+    jacket: JACKET_SHENHAI,
+    jacketLocal: JACKET_SHENHAI_LOCAL,
     lv: '9.5', diff: 'expert', diffLabel: '专家',
   },
   {
@@ -91,7 +100,8 @@ const SONGS = [
   {
     title: '深海少女',
     artist: 'ゆうゆ',
-    jacket: 'assets/jackets/shenhai',
+    jacket: JACKET_SHENHAI,
+    jacketLocal: JACKET_SHENHAI_LOCAL,
     charts: [0, 1],
   },
   {
@@ -1320,7 +1330,7 @@ async function loadChart(index) {
 
     // 换曲绘（没有图片也没关系，Background 会自动退回占位背景）
     if (typeof Background !== 'undefined') {
-      Background.load(src.jacket).then((okImg) => {
+      Background.load(src.jacket, src.jacketLocal).then((okImg) => {
         if (!okImg) {
           console.log('[背景] 未找到曲绘 ' + src.jacket + '，使用占位背景。' +
             '把图片放到该路径即可自动启用。');
@@ -4335,29 +4345,59 @@ function probeJacketFile(src) {
   });
 }
 
+/** 是不是完整的 http(s) 地址 */
+function isRemoteJacket(u) {
+  return /^https?:\/\//i.test(String(u || ''));
+}
+
 /**
- * 找出曲绘的真实文件。
- * 曲绘可能存成 png / jpg / jpeg / webp 任意一种，代码里只写基名，
- * 这里挨个试一遍（和 background.js 的做法一致）。
+ * 把曲绘配置展开成候选地址列表（和 background.js 的 jacketCandidates 同规则）：
+ *   远程 URL → 只用它自己（CDN 上文件名是确定的，试扩展名只会白白多几个 404）
+ *   本地基名 → 依次试 .png / .jpg / .jpeg / .webp
+ * 远程地址失败时退回本地兜底。
  */
-async function resolveJacketSrc(base) {
-  if (!base) return null;
-  if (Object.prototype.hasOwnProperty.call(jacketCache, base)) return jacketCache[base];
-  const stem = base.replace(/\.(png|jpe?g|webp|gif|bmp)$/i, '');
+function jacketCandidates(spec, fallback) {
+  const localOnes = (stem0) => {
+    const stem = String(stem0).replace(/\.(png|jpe?g|webp|gif|bmp)$/i, '');
+    return ['.png', '.jpg', '.jpeg', '.webp'].map((e) => stem + e);
+  };
+
+  const out = [];
+  if (!spec) {
+    if (fallback) out.push.apply(out, localOnes(fallback));
+    return out;
+  }
+  if (isRemoteJacket(spec)) {
+    out.push(spec);
+    if (fallback && !isRemoteJacket(fallback)) out.push.apply(out, localOnes(fallback));
+  } else {
+    out.push.apply(out, localOnes(spec));
+  }
+  return out;
+}
+
+/**
+ * 找出曲绘能用的那个地址。
+ * 候选列表按优先级来，第一个能加载成功的就用它。
+ */
+async function resolveJacketSrc(base, fallback) {
+  const key = String(base || '') + '|' + String(fallback || '');
+  if (Object.prototype.hasOwnProperty.call(jacketCache, key)) return jacketCache[key];
+
+  const candidates = jacketCandidates(base, fallback);
   let found = null;
-  const exts = ['.png', '.jpg', '.jpeg', '.webp'];
-  for (let i = 0; i < exts.length; i++) {
-    found = await probeJacketFile(stem + exts[i]);
+  for (let i = 0; i < candidates.length; i++) {
+    found = await probeJacketFile(candidates[i]);
     if (found) break;
   }
-  jacketCache[base] = found;
+  jacketCache[key] = found;
   return found;
 }
 
 /** 把曲绘贴到右侧（没有图就显示占位符） */
-async function setSongJacket(base) {
+async function setSongJacket(base, fallbackSpec) {
   const token = ++jacketToken;
-  const src = await resolveJacketSrc(base);
+  const src = await resolveJacketSrc(base, fallbackSpec);
   if (token !== jacketToken) return;   // 加载期间又切歌了
 
   const img = document.getElementById('song-jacket');
@@ -4416,7 +4456,7 @@ function updateSongDetail() {
   if (titleEl) titleEl.textContent = song.title;
   if (artistEl) artistEl.textContent = song.artist;
 
-  setSongJacket(song.jacket);
+  setSongJacket(song.jacket, song.jacketLocal);
 
   // 难度按钮：一首歌有几张谱面就几个
   const diffBox = document.getElementById('song-diffs');
