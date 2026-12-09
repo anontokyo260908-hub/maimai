@@ -31,6 +31,7 @@ const Tutorial = (function () {
   const TIP_MS = 3200;              // 每条讲解文字停留时长（加长，读得完）
   const OPENING_MS = 2000;          // 进入教程后先静默这么久，再开始讲解
   const COUNTDOWN_MS = 3000;        // 倒数 3 秒（3 → 2 → 1）
+  const GREETING_TIPS = 2;          // 每课开头有几条「寒暄语不该配鼓点」
 
   // 重拍规则：每 4 拍一个重音，音符只在重拍出现。
   //   0嗒 1嗒 2嗒 [3咚] | 4嗒 5嗒 6嗒 [7咚] | ...
@@ -251,6 +252,17 @@ const Tutorial = (function () {
     resultShown = false;
     lastDemoHitCycle = -1;
     lastIntroBeat = -1;   // 每课重新开始数拍
+
+    // 演示状态也要归零。这些变量挂在模块上、跨课存活：
+    // 上一课停在「按住中」就进下一课的话，demoHoldTicking 还是 true，
+    // 第一轮演示会莫名其妙地一直在 tick，而首判特效却不放。
+    lastDemoCycle = -1;
+    demoHeadHit = false;
+    demoTailHit = false;
+    demoHoldTicking = false;
+    lastHoldDemoTick = 0;
+    demoHitSlotCycle = -1;
+    demoHitSlots.clear();
     if (typeof HitFX !== 'undefined') HitFX.clear();
 
     // 时间基准交给 game.js：rawTimeMs() 在教程模式下返回 millis() - tutorialStartWall
@@ -367,8 +379,28 @@ const Tutorial = (function () {
   }
 
   /** 讲解阶段：轮播文字 + 倒数 */
-  /** 寒暄语条数：这期间不开始教程（无鼓点、无音符、无倒计时） */
-  const GREETING_TIPS = 2;
+
+  /**
+   * 本课的寒暄条数。这期间不打鼓点、不演示，让玩家安静读完欢迎语。
+   *
+   * 取 min(2, 条数-1)：至少留一条「正式讲解」，否则像滑动/触摸这种只有
+   * 两条提示的课，寒暄就把整个讲解期吃光了 —— 鼓点被压到只剩倒数那 3 秒，
+   * 演示连一个完整循环都跑不完。
+   */
+  function greetTips(lesson) {
+    return Math.min(GREETING_TIPS, Math.max(0, lesson.tips.length - 1));
+  }
+
+  /**
+   * 本课「拍子网格」的起点（ms）。
+   *
+   * 鼓点和演示动画都必须以它为基准。之前演示用的是「教程第 0ms」，
+   * 而鼓点从寒暄结束才开始，两个网格差了一个非整拍的偏移，
+   * 于是演示的命中瞬间永远落在两拍中间 —— 听起来就是「演示没有拍子」。
+   */
+  function drumOriginMs(lesson) {
+    return OPENING_MS + greetTips(lesson) * TIP_MS;
+  }
 
   function updateIntro(elapsed, lesson) {
     // ---- ① 开场静默 ----
@@ -387,9 +419,9 @@ const Tutorial = (function () {
     //   · 不显示倒计时
     //   · 音符本来也不会出现（hitTime 远在后面）
     // 让玩家安静读完欢迎语，再进入正式教学。
-    const greetMs = GREETING_TIPS * TIP_MS;
+    const greetMs = greetTips(lesson) * TIP_MS;
     if (talkElapsed < greetMs) {
-      const idx = Math.min(GREETING_TIPS - 1, Math.floor(talkElapsed / TIP_MS));
+      const idx = Math.min(greetTips(lesson) - 1, Math.floor(talkElapsed / TIP_MS));
       if (idx !== tipIndex) {
         tipIndex = idx;
         showTip(lesson.tips[idx], idx, lesson.tips.length);
@@ -505,13 +537,22 @@ const Tutorial = (function () {
 
     const lesson = LESSONS[lessonIndex];
 
+    // ---- 演示必须踩在鼓点上 ----
+    //
+    // 鼓点从「寒暄结束」那一刻才开始（见 updateIntro）。如果演示时钟从
+    // 教程第 0ms 起算，两个网格就差了一个非整拍的偏移，演示的命中瞬间
+    // 落在两拍中间 —— 玩家看到动画在动、却听不到对应的「咚」，
+    // 主观感受就是「这个演示没有拍子」。所以两者共用同一个起点。
+    const beatElapsed = elapsed - drumOriginMs(lesson);
+    if (beatElapsed < 0) return;   // 鼓点还没开始：只放文字，不演示
+
     // skip 类：演示全部音符类型？这里只演示本课的主音符
     const kind = lesson.id;
-    const phase = (elapsed % DEMO_CYCLE) / DEMO_CYCLE;
+    const phase = (beatElapsed % DEMO_CYCLE) / DEMO_CYCLE;
 
     // 每轮循环开始时重置「首判/尾判已触发」标记，
     // 否则第二轮开始就不会再放特效了
-    const cycleIdx = Math.floor(elapsed / DEMO_CYCLE);
+    const cycleIdx = Math.floor(beatElapsed / DEMO_CYCLE);
     if (cycleIdx !== lastDemoCycle) {
       lastDemoCycle = cycleIdx;
       demoHeadHit = false;
@@ -695,8 +736,10 @@ const Tutorial = (function () {
 
       // 头部进度：0 → 1 飞到判定圈，之后 1 → 1+lenRatio 继续外走
       let headP;
-      const HEAD_AT = 0.65;                     // 头部压线发生在 65%
-      const TAIL_AT = 0.85;                     // 尾部压线发生在 85%
+      // 首判点必须落在 DEMO_HIT_AT（= 第 4 拍的重音）上，和鼓点的「咚」对齐。
+      // 原来写的是 0.65，早了半拍，所以长按演示听起来完全没有节奏。
+      const HEAD_AT = DEMO_HIT_AT;              // 头部压线 = 重拍
+      const TAIL_AT = 0.92;                     // 尾部压线：留出一段按住时间
 
       if (phase < HEAD_AT) {
         headP = phase / HEAD_AT;                 // 0 → 1
@@ -836,7 +879,11 @@ const Tutorial = (function () {
 
   function maybeDemoHit(phase, x, y, slot) {
     if (phase < DEMO_HIT_AT) return;
-    const cycle = Math.floor(chartTimeMs() / DEMO_CYCLE);
+    // 和演示本体用同一个拍子网格（见 drawDemo），
+    // 否则「换轮次」的时刻和画面上的循环对不上，特效会漏放或重放。
+    const cycle = Math.floor(
+      (chartTimeMs() - drumOriginMs(LESSONS[lessonIndex])) / DEMO_CYCLE
+    );
     const key = slot || 'main';
 
     // 换轮次就清空

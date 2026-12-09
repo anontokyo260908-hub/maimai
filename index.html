@@ -8,13 +8,7 @@
   <link rel="stylesheet" href="style.css">
   <script src="https://registry.npmmirror.com/p5/1.11.10/files/lib/p5.min.js"></script>
   <script>window.p5 || document.write('<script src="https://cdn.jsdelivr.net/npm/p5@1.11.10/lib/p5.min.js"><\/script>')</script>
-  <!--
-    注意：这里【故意不引入 p5.sound】。
-    p5.sound 启动时会从 blob:null/... 加载 AudioWorklet，
-    file:// 下该请求被浏览器拒绝，Promise 永不 resolve，
-    导致 p5._preloadCount 卡在 1，p5 永远不会调用 setup() —— 页面全黑 + Loading... 不消失。
-    音乐改用原生 Audio，音效用 WebAudio 合成，两处都不再依赖 p5.sound。
-  -->
+
 </head>
 <body>
 
