@@ -162,8 +162,8 @@ input {
   padding: 32px 24px;
   text-align: center;
   background:
-    radial-gradient(circle at 20% 0%, rgba(255, 59, 107, 0.16), transparent 55%),
-    radial-gradient(circle at 80% 100%, rgba(0, 212, 255, 0.14), transparent 55%),
+    radial-gradient(circle at 22% 0%, rgba(0, 168, 255, 0.13), transparent 58%),
+    radial-gradient(circle at 82% 100%, rgba(126, 88, 255, 0.13), transparent 58%),
     var(--bg);
 }
 
@@ -1107,14 +1107,27 @@ input[type="range"]::-moz-range-thumb {
   line-height: 1.55;
   letter-spacing: 1px;
   margin-bottom: 12px;
-  min-height: 84px;
+  /* 两条文字的高度：换行时下面的进度行不会上下跳 */
+  min-height: 106px;
   /* 多重描边：即使背后是亮色曲绘也读得清 */
   -webkit-text-stroke: 1px rgba(0, 0, 0, 0.55);
   paint-order: stroke fill;
   text-shadow: 0 2px 12px rgba(0, 0, 0, 0.85);
+  /* 这里用 flex 只是为了「垂直居中」。
+     注意：flex 容器的每个行内片段 + 每个 <b> 都会变成一个独立的 flex item，
+     直接放文字会被拆成一堆碎块并排摆开（显示出来就是"文字乱套"）。
+     所以 showTip 会把整段话包进一个 .tip-inner，让它成为唯一的 item，
+     里面的文字才回到正常的行内排版 + 自动换行。 */
   display: flex;
   align-items: center;
   justify-content: center;
+  text-align: center;
+}
+
+/* 讲解正文的包裹层：flex 的唯一子项，内部正常行内排版 */
+#tut-desc .tip-inner {
+  display: block;
+  max-width: 100%;
 }
 
 #tut-desc b {

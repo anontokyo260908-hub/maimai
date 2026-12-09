@@ -534,7 +534,13 @@ const Tutorial = (function () {
   function showTip(text, idx, total) {
     const el0 = el('tut-desc');
     if (!el0) return;
-    el0.innerHTML = text;
+    // 包一层 .tip-inner 再塞进去。
+    //
+    // #tut-desc 是 flex 容器（为了垂直居中），如果直接把带 <b> 的富文本
+    // 塞进去，每一段文字和每个 <b> 都会变成一个独立的 flex item，
+    // 彼此被 flex 排开 —— 屏幕上就是"文字被拆成一堆碎块、错位重叠"。
+    // 包一层之后它只有一个 item，文字在里面恢复正常行内排版、能自动换行。
+    el0.innerHTML = '<span class="tip-inner">' + text + '</span>';
     // 重启 CSS 动画：先移除再强制回流再加回
     el0.classList.remove('tip-anim');
     void el0.offsetWidth;
