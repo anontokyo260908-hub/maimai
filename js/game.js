@@ -430,7 +430,12 @@ const PINCH_RATIO = 0.4;     // 小于此值算「捏合」
 const RELEASE_RATIO = 0.8;   // 大于此值才算「完全张开」（长按松手）
 const PINCH_SMOOTH = 0.45;   // 捏合比 EMA 平滑系数（0=不平滑，1=完全不更新）
 const FIST_DEBOUNCE = 3;     // 连续多少帧认定手势切换
-const PINCH_RATIO_DOUBLE = 0.62;  // 双压时放宽的捏合阈值（第二只手常捏不满）
+// 双压时放宽的捏合阈值。
+//
+// 注意不能太宽：手自然半张时 ratio 约 0.55~0.60，
+// 之前的 0.62 会让「只是把手放在判定圈上、没有捏」也判成命中。
+// 现在收紧到 0.50，并且还要求「相对这只手自己的张开基线有收拢」。
+const PINCH_RATIO_DOUBLE = 0.50;
 
 /** 触发半径（像素）。用函数而不是常量，保证跟随判定圈缩放。 */
 function triggerRadius() {
@@ -441,6 +446,7 @@ let fistState = {};          // handId → 当前是否捏合
 let holdTracker = {};        // handId → 正在长按的音符
 let fistFrames = {};         // handId → { fist, count }
 let pinchSmooth = {};        // handId → 平滑后的捏合比
+let handOpenBaseline = {};   // handId → 这只手「张开时」的捏合比基线
 
 // ---------------------------------------------------------------------------
 // 挥动识别（星星用）：跟踪手腕相对圆心的角度变化
@@ -2524,14 +2530,18 @@ function drawHandIndicators(opts) {
     circle(w.x, w.y, triggerRadius() * 2);
     // ---------- ③ 指尖：只在拖动星星时显示 ----------
     //
-    // 平时【不画】指尖小点。
-    // 原因：tap/hold 的判定点是腕点，如果旁边还飘着几个指尖小点，
-    // 玩家会误以为那些小点才是判定位置，瞄着它们捏反而判到隔壁格。
-    // 只有星星（手指指过去）才需要看到指尖，所以那时才画。
-    // ---- 星星状态（用腕点，和判定一致）----
+    // ================= 手指状态（常态显示）=================
     //
-    // 「拖星」= 腕点已接住星星，正在拖
-    // 「可滑」= 腕点已经到起点附近，但还没判成接住
+    // 关键改动：状态不再依赖星星出现，而是每帧实时反映这只手当前在做什么。
+    //   · 张开   —— 平常状态
+    //   · 捏合   —— 正在捏（用于 tap / hold）
+    //   · 捏得浅 —— 捏了但比例不够（提示玩家再捏紧一点）
+    //   · 滑动   —— 正在拖星星
+    //   · 可接星 —— 星星起点就在腕点范围内，伸过去就能接
+    //
+    // 这样玩家任何时候都能看到「系统到底认没认出我的手」，不用等星星出现。
+
+    // ---- 星星相关状态 ----
     const slideHover = (() => {
       if (typeof notes === 'undefined' || !Array.isArray(notes)) return null;
       const wpt = hand.points[0];
@@ -2561,38 +2571,50 @@ function drawHandIndicators(opts) {
     })();
 
     // ---------- ④ 状态文字 ----------
-    // 位置固定在腕点下方，避免和判定点重叠
     const labelY = w.y + 44;
 
-    // 状态优先级：拖星 > 准备滑 > 捏合 > 张开
-    //   「拖星」= 已经接住星星，正在拖
-    //   「准备滑」= 指尖已经到起点/星星附近，但还没判定成接住
-    // 两者都要让玩家看到，否则会以为没识别上。
+    // 拿到这只手的实时捏合比（用平滑值，和判定一致）
+    const smoothRatio = pinchSmooth[hand.id];
+    const curRatio = (smoothRatio === undefined) ? ratio : smoothRatio;
+    const baseline = handOpenBaseline[hand.id] || 1;
+
+    // 判定用状态（和 checkHandHits 完全一致）
+    const isFistNow = !!fistState[hand.id];
+
     let stateText;
     let stateColor;
+
     if (slideHover && slideHover.state === 'grabbed') {
-      stateText = '拖星';
+      stateText = '滑动中';
       stateColor = color(255, 213, 74);
     } else if (slideHover && slideHover.state === 'ready') {
-      stateText = '准备滑';
+      stateText = '可接星';
       stateColor = color(255, 213, 74);
-    } else if (pinching) {
+    } else if (isFistNow) {
       stateText = '捏合';
       stateColor = color(255, 213, 74);
+    } else if (curRatio !== null && curRatio !== undefined) {
+      // 没到捏合，但已经比基线收拢了一些 → 提示「再捏紧点」
+      const closedRatio = baseline > 0.15 ? curRatio / baseline : 1;
+      if (closedRatio < 0.85) {
+        stateText = '捏得浅';
+        stateColor = color(255, 170, 90);
+      } else {
+        stateText = '张开';
+        stateColor = color(0, 212, 255);
+      }
     } else {
       stateText = '张开';
       stateColor = color(0, 212, 255);
     }
 
-    // 文字底衬：保证在任何背景上都读得清
-    // 滑动类状态不显示捏合比（没意义，反而干扰）
-    const isSlideState = slideHover !== null;
-    const label = isSlideState
+    // 文字底衬
+    const label = (curRatio === null || curRatio === undefined)
       ? stateText
-      : stateText + (ratio === null || ratio === undefined ? '' : ' ' + ratio.toFixed(2));
-    const tw = Math.max(76, label.length * 11 + 24);
+      : stateText + ' ' + curRatio.toFixed(2);
+    const tw = Math.max(88, label.length * 11 + 24);
     noStroke();
-    fill(10, 12, 22, 170);
+    fill(10, 12, 22, 180);
     rectMode(CENTER);
     rect(w.x, labelY, tw, 26, 13);
     rectMode(CORNER);
@@ -2724,16 +2746,28 @@ function checkHandHits(now) {
     const smoothed = prev === undefined ? raw : prev + (raw - prev) * (1 - PINCH_SMOOTH);
     pinchSmooth[hand.id] = smoothed;
 
-    const isFist = smoothed < PINCH_RATIO;
-    // 双压宽容模式：如果这只手正压在某个「双压」音符的判定点上，
-    // 捏合阈值放宽到 0.62。
+    // ---- 这只手的「张开基线」----
+    // 用来判断「现在相对自己有没有真的捏下去」。
     //
-    // 为什么需要：
-    //   双压要两只手同时捏。实测第二只手经常只捏到 0.55~0.60
-    //   （受手部姿态、MediaPipe 关键点抖动影响），
-    //   按 0.4 的常规阈值会一直判不出来 → 那一侧白给 MISS。
+    // 做法：记录见过的最大 ratio，但初始值给一个「典型的张开值」0.72，
+    // 否则第一次见这只手时 baseline == 当前值，收拢比恒为 1.0，
+    // 双压宽容永远不生效（实测过）。
+    const HANDS_OPEN_TYPICAL = 0.72;
+    const base = handOpenBaseline[hand.id];
+    handOpenBaseline[hand.id] = (base === undefined)
+      ? Math.max(HANDS_OPEN_TYPICAL, smoothed)
+      : Math.max(base * 0.998, smoothed);
+
+    // 常规捏合：绝对阈值
+    const isFist = smoothed < PINCH_RATIO;
+
+    // 双压宽容：既要压在双压判定点上，又要「相对张开基线收拢了 25% 以上」。
+    // 这样「手只是放在圈上、没捏」不会判成点击。
     const nearDouble = isNearDoubleNote(hand);
-    const looseFist = nearDouble && smoothed < PINCH_RATIO_DOUBLE;
+    const baseline = handOpenBaseline[hand.id];
+    const closedEnough = baseline > 0.15 && (smoothed / baseline) < 0.75;
+    const looseFist = nearDouble && smoothed < PINCH_RATIO_DOUBLE && closedEnough;
+
     const fistNow = isFist || looseFist;
 
     // 防抖
@@ -2768,7 +2802,7 @@ function checkHandHits(now) {
 
   // 清理已离开画面的手
   for (const id in fistState) {
-    if (!activeIds.has(id)) { delete fistState[id]; delete fistFrames[id]; delete pinchSmooth[id]; }
+    if (!activeIds.has(id)) { delete fistState[id]; delete fistFrames[id]; delete pinchSmooth[id]; delete handOpenBaseline[id]; }
   }
   for (const id in handTrack) {
     if (!activeIds.has(id)) delete handTrack[id];
