@@ -12,7 +12,12 @@
 const TAP_COLOR = '#ff3b6b';   // 红：点击音符（--accent）
 const HOLD_COLOR = '#ffd54a';  // 黄：长按音符（--hold）
 const STAR_COLOR = '#ffd54a';  // 黄：星星滑动音符（与 hold 同色，靠形状区分）
-const TOUCH_COLOR = '#00d4ff'; // 青：内屏触摸（用青色和外面 8 点区分开）
+// 触摸音符用【黄色】。
+// 原来用青色，但在曲绘背景上太融了（尤其深海少女那种偏青蓝的曲绘），
+// 黄色在绝大多数曲绘上都够跳，也更接近 maimai 内屏的观感。
+const TOUCH_COLOR = '#ffd54a'; // 黄：内屏触摸
+// 内屏格子底纹仍用青色（和音符区分，避免误以为是音符）
+const TOUCH_GRID_COLOR = '#00d4ff';
 const HOLD_GRAY = '#8a90a0';   // 灰：长按没接住时的颜色
 const ROTATION_OFFSET = -Math.PI / 8; // 判定圈整体旋转（-22.5°）
 
@@ -1434,8 +1439,15 @@ function drawTouchZoneGrid(now) {
     const alpha = Math.max(baseAlpha, hotAlpha);
 
     noFill();
-    stroke(p === undefined ? color(255, 255, 255, alpha) : color(0, 212, 255, alpha));
-    strokeWeight(p === undefined ? 1.2 : 2.2);
+    // 底纹：平时淡白，有音符接近时转青色（青色格子 = 有触摸音符要来）
+    if (p === undefined) {
+      stroke(255, 255, 255, alpha);
+    } else {
+      const gc = color(TOUCH_GRID_COLOR);
+      gc.setAlpha(alpha);
+      stroke(gc);
+    }
+    strokeWeight(p === undefined ? 1.2 : 2.4);
 
     const s2 = hexR * 0.94;
 
@@ -1747,8 +1759,6 @@ function drawTouchNote(n, now) {
 
   const col = atHit ? color(255, 255, 255) : color(TOUCH_COLOR);
   col.setAlpha((atHit ? 255 : 225) * fade);
-  const colSoft = color(TOUCH_COLOR);
-  colSoft.setAlpha((atHit ? 200 : 150) * fade);
 
   push();
   translate(pos.x, pos.y);
@@ -1756,7 +1766,7 @@ function drawTouchNote(n, now) {
   // ---------- ① 中心圆 ----------
   noFill();
   stroke(col);
-  strokeWeight(atHit ? 3.2 : 2.2);
+  strokeWeight(atHit ? 5.2 : 3.8);
   circle(0, 0, TOUCH_CORE_R * 2);
 
   // 命中时中心填一点，强调「就是现在」
@@ -1769,7 +1779,7 @@ function drawTouchNote(n, now) {
   // ---------- ② 四个箭头（上右下左），尖端朝圆心 ----------
   noFill();
   stroke(col);
-  strokeWeight(atHit ? 3 : 2.2);
+  strokeWeight(atHit ? 4.8 : 3.4);
   for (let k = 0; k < 4; k++) {
     const a = k * PI / 2 - PI / 2;          // -90°, 0°, 90°, 180°
     const ux = Math.cos(a), uy = Math.sin(a);
@@ -1796,7 +1806,7 @@ function drawTouchNote(n, now) {
   if (atHit) {
     noFill();
     stroke(color(255, 255, 255, (110 + 90 * pulse) * fade));
-    strokeWeight(1.6);
+    strokeWeight(2.4);
     circle(0, 0, (TOUCH_CORE_R + 26 + 14 * pulse) * 2);
   }
 
