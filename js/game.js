@@ -1940,22 +1940,30 @@ function drawHoldNote(n, now) {
  * @param {number} flyInRatio 前多少比例的时间用于飞入
  */
 function notePositionForDraw(n, now, travel, flyInRatio) {
-  const rawP = noteProgress(n, now);   // 0 = 到起点，1 = 到终点
+  const rawP = noteProgress(n, now);   // 0 = 出现, 1 = 到终点
 
-  // 已经在轨迹上 → 正常位置
-  if (rawP >= 0) return notePosition(n, now);
-
-  // ---- 飞入阶段 ----
-  // rawP < 0 表示还没到起点。noteProgress 的定义是
-  //   rawP = (now - (hitTime - travel)) / travel
-  // 所以 rawP = -1 时「离起点还有一整个 travel」，那是屏幕外。
-  // rawP = 0 时正好到起点。
-  const flyP = constrain(rawP + 1, 0, 1);
+  // ---- 时间重映射 ----
+  //
+  // noteProgress 的 0 点 = 出现时刻 = 已在起点。
+  // 所以把整段 [0, 1] 重新分配：
+  //   [0, 0.35]  → 飞入（屏幕外 → 起点）
+  //   [0.35, 1]  → 滑动（起点 → 终点）
+  //
+  // 这样飞入结束时星星刚好在起点，接着滑，衔接处不跳。
+  const FLY_PORTION = 0.35;
 
   const from = n.fromAngle ?? n.angle;
   const startPos = polarPosition(from, judgeRadius);
 
-  // 起点相对圆心的方向 → 屏幕外同方向的位置
+  if (rawP >= FLY_PORTION) {
+    // 滑动阶段：把 rawP 从 [0.35, 1] 重映射到 [0, 1]
+    const slideP = (rawP - FLY_PORTION) / (1 - FLY_PORTION);
+    return notePositionAt(n, startPos, slideP);
+  }
+
+  // 飞入阶段
+  const flyP = constrain(rawP / FLY_PORTION, 0, 1);
+
   const dx = startPos.x - centerX;
   const dy = startPos.y - centerY;
   const len = Math.max(1, Math.hypot(dx, dy));
@@ -1963,7 +1971,6 @@ function notePositionForDraw(n, now, travel, flyInRatio) {
   const fromX = centerX + (dx / len) * outR;
   const fromY = centerY + (dy / len) * outR;
 
-  // easeOut：先快后慢，飞入更自然
   const e2 = 1 - Math.pow(1 - flyP, 2.2);
 
   return {
@@ -1971,6 +1978,31 @@ function notePositionForDraw(n, now, travel, flyInRatio) {
     y: fromY + (startPos.y - fromY) * e2,
     ang: Math.atan2(dy, dx),
   };
+}
+
+/**
+ * 在「起点 → 终点」这一段取位置（slideP 0~1）。
+ * 直线星星走弦，弧线星星沿判定圈。
+ */
+function notePositionAt(n, startPos, slideP) {
+  const from = n.fromAngle ?? n.angle;
+  const to = n.toAngle ?? n.angle;
+  const p = constrain(slideP, 0, 1);
+  const curve = n.curve || 'line';
+
+  const endPos = polarPosition(to, judgeRadius);
+
+  if (curve === 'line') {
+    return {
+      x: startPos.x + (endPos.x - startPos.x) * p,
+      y: startPos.y + (endPos.y - startPos.y) * p,
+      ang: Math.atan2(endPos.y - startPos.y, endPos.x - startPos.x),
+    };
+  }
+
+  // 弧线：沿圆周
+  const idx = from + (to - from) * p;
+  return polarPosition(idx, judgeRadius);
 }
 
 /**

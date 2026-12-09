@@ -63,8 +63,8 @@ const Tutorial = (function () {
       tips: [
         '欢迎来到 maimai 手势音乐游戏！',
         '跟着接下来的教程，进入 maimai 的世界吧',
-        '音符会从屏幕中心，朝判定点飞过来',
-        '当它正好压在判定圈上的那一刻，手掌<b>捏合</b>',
+        '音符会从屏幕<b>中心</b>，朝<b>判定点</b>飞过来',
+        '当它正好压在判定点上的那一刻，手掌<b>捏合</b>',
         '捏合 = <b>拇指尖</b>碰到<b>食指尖</b>，像捏住一粒米',
       ],
       passNeed: 4,
@@ -80,7 +80,7 @@ const Tutorial = (function () {
       title: '第二课 · 长按 HOLD',
       tips: [
         '<b>黄色长条</b>是长按音符',
-        '头部压到判定圈时<b>捏合</b>，<b>不要松手</b>',
+        '头部压到判定点时<b>捏合</b>，<b>不要松手</b>',
         '一直捏到尾巴也走过去，才算完成',
       ],
       passNeed: 4,
@@ -367,21 +367,45 @@ const Tutorial = (function () {
   }
 
   /** 讲解阶段：轮播文字 + 倒数 */
+  /** 寒暄语条数：这期间不开始教程（无鼓点、无音符、无倒计时） */
+  const GREETING_TIPS = 2;
+
   function updateIntro(elapsed, lesson) {
-    // ---- 开场静默：什么都先不做 ----
-    // 玩家刚从菜单点进来，需要一个缓冲，不要立刻节奏轰鸣 + 文字闪现。
+    // ---- ① 开场静默 ----
     if (elapsed < OPENING_MS) {
       setCountdown('');
       return;
     }
 
-    // 讲解阶段的时间要扣掉开场静默
     const talkElapsed = elapsed - OPENING_MS;
     const tipsMs = lesson.tips.length * TIP_MS;
 
-    // 讲解阶段也有节拍鼓点（每拍「嗒」，每 4 拍「咚」）
-    if (talkElapsed < tipsMs + COUNTDOWN_MS) {
-      const introBeat = Math.floor(talkElapsed / BEAT_MS);
+    // ---- ② 寒暄期：只显示文字，不开始教程 ----
+    //
+    // 前 GREETING_TIPS 条是欢迎语。这期间：
+    //   · 不放鼓点（节奏还没开始）
+    //   · 不显示倒计时
+    //   · 音符本来也不会出现（hitTime 远在后面）
+    // 让玩家安静读完欢迎语，再进入正式教学。
+    const greetMs = GREETING_TIPS * TIP_MS;
+    if (talkElapsed < greetMs) {
+      const idx = Math.min(GREETING_TIPS - 1, Math.floor(talkElapsed / TIP_MS));
+      if (idx !== tipIndex) {
+        tipIndex = idx;
+        showTip(lesson.tips[idx], idx, lesson.tips.length);
+      }
+      setCountdown('');
+      lastCountdownNum = -1;
+      lastIntroBeat = -1;
+      return;
+    }
+
+    // ---- ③ 正式讲解：从寒暄之后开始打拍 ----
+    const teachElapsed = talkElapsed - greetMs;
+    const teachMs = tipsMs - greetMs;
+
+    if (teachElapsed < teachMs + COUNTDOWN_MS) {
+      const introBeat = Math.floor(teachElapsed / BEAT_MS);
       if (introBeat !== lastIntroBeat) {
         lastIntroBeat = introBeat;
         playDrumBeat(isAccentBeat(introBeat));
@@ -389,27 +413,22 @@ const Tutorial = (function () {
     }
 
     if (talkElapsed < tipsMs) {
-      // 当前该显示第几条
       const idx = Math.min(lesson.tips.length - 1, Math.floor(talkElapsed / TIP_MS));
       if (idx !== tipIndex) {
         tipIndex = idx;
         showTip(lesson.tips[idx], idx, lesson.tips.length);
-        // 文字出现不放任何音效。
-        // 之前这里有个 660Hz 短音，玩家听起来就是「莫名其妙的声音」。
       }
       setCountdown('');
       lastCountdownNum = -1;
       return;
     }
 
-    // 倒数阶段
+    // ---- ④ 倒数 ----
     const cdElapsed = talkElapsed - tipsMs;
     const num = Math.ceil((COUNTDOWN_MS - cdElapsed) / 1000);
     if (num !== lastCountdownNum && num >= 1 && num <= 3) {
       lastCountdownNum = num;
       setCountdown(String(num));
-      // 倒计时只改数字，不放额外音效（鼓点本身就在数拍）
-      // 倒数时把最后一条讲解保留在卡片上
       if (tipIndex !== lesson.tips.length - 1) {
         tipIndex = lesson.tips.length - 1;
         showTip(lesson.tips[tipIndex], tipIndex, lesson.tips.length);
@@ -990,7 +1009,7 @@ const Tutorial = (function () {
 
     card.innerHTML = `
       <h3 class="tut-ok">教程完成</h3>
-      <p>你已经学会了单点、长按、双压、滑动、触摸五种操作。<br><br>
+      <p>你已经学会了<b>单点</b>、<b>长按</b>、<b>双压</b>、<b>滑动</b>、<b>触摸</b>五种操作。<br><br>
          正式游玩时：<b>达成率 80% 以上</b>算过关，<br>
          全 PERFECT 可以到 <b>101%</b>。</p>
       <button id="tut-finish" class="tut-btn-primary">返回主菜单</button>`;

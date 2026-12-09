@@ -957,7 +957,7 @@ input[type="range"]::-moz-range-thumb {
 
 #tut-title {
   color: var(--cyan);
-  font-size: 19px;
+  font-size: 26px;
   font-weight: 700;
   letter-spacing: 2px;
   margin-bottom: 14px;
@@ -966,7 +966,7 @@ input[type="range"]::-moz-range-thumb {
 #tut-desc {
   color: #ffffff;
   /* 关键：讲解文字要够大，站在屏幕前一眼看清 */
-  font-size: 26px;
+  font-size: 34px;
   font-weight: 600;
   line-height: 1.55;
   letter-spacing: 1px;
@@ -992,7 +992,7 @@ input[type="range"]::-moz-range-thumb {
 #tut-tip-count {
   display: block;
   color: var(--cyan);
-  font-size: 13px;
+  font-size: 16px;
   font-weight: 600;
   letter-spacing: 2px;
   opacity: 0.75;
@@ -1019,7 +1019,7 @@ input[type="range"]::-moz-range-thumb {
 
 #tut-progress {
   color: var(--hold);
-  font-size: 15px;
+  font-size: 19px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
@@ -1069,8 +1069,8 @@ body.tip-showing #combo-box {
   left: 50%;
   transform: translate(-50%, -50%);
   z-index: 30;
-  width: 340px;
-  padding: 32px 28px;
+  width: 440px;
+  padding: 38px 34px;
   border-radius: 18px;
   background: rgba(23, 23, 42, 0.97);
   border: 1px solid var(--cyan-soft);
@@ -1079,7 +1079,7 @@ body.tip-showing #combo-box {
 }
 
 #tut-result h3 {
-  font-size: 26px;
+  font-size: 32px;
   font-weight: 800;
   letter-spacing: 2px;
   margin-bottom: 14px;
@@ -1097,9 +1097,17 @@ body.tip-showing #combo-box {
 
 #tut-result p {
   color: var(--subtext);
-  font-size: 14px;
+  font-size: 18px;
   line-height: 1.8;
   margin-bottom: 22px;
+}
+
+/* 结果卡片里的 <b> 也用黄色高亮（和讲解区一致） */
+#tut-result p b,
+#tut-result b {
+  color: var(--hold);
+  font-weight: 800;
+  text-shadow: 0 0 14px rgba(255, 213, 74, 0.6);
 }
 
 #tut-result button {
@@ -1109,7 +1117,7 @@ body.tip-showing #combo-box {
   background: var(--accent);
   border: 1px solid var(--accent);
   color: #fff;
-  font-size: 15px;
+  font-size: 18px;
   font-weight: 700;
   letter-spacing: 1px;
   box-shadow: 0 0 18px var(--accent-soft);
