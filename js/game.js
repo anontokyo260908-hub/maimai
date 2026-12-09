@@ -284,6 +284,29 @@ function starTravelTime() {
   return BASE_STAR_TRAVEL * travelBaseBySpeed(settings.speed);
 }
 
+/**
+ * 一颗星星从起点滑到终点的毫秒数 —— 严格按谱面的 [x:y] 时值算。
+ *
+ * 谱面里星星的写法是 `1-4[4:3]`：起点 1、终点 4、时长 3/4 拍。
+ * 解析器把它存进 durationBeats（单位：拍），这里换算成毫秒。
+ *
+ * 为什么不用星noteTravelTime()：
+ *   那是「音符从画面外飞到判定点」的渲染时长，跟音乐节拍无关。
+ *   星星的滑动是【音乐时间轴上的事件】，必须由 BPM 决定，
+ *   否则滑到终点的那一刻和鼓点完全对不上（这就是之前的问题）。
+ *
+ * 没有 [x:y] 时（少数谱面省略），按 1 拍兜底 —— 至少和节拍对齐，
+ * 而不是跟着渲染速度乱飘。
+ */
+function slideSpanMs(n) {
+  const beats = (n.durationBeats && n.durationBeats > 0) ? n.durationBeats : 1;
+  const raw = beats * beatMs();
+  // 下限 160ms：谱面里最细的星星只有 1/8 拍（137BPM 下约 55ms），
+  // 人手根本来不及滑，尾判必然全 MISS。给一个下限保证可玩，
+  // 同时不影响正常长度的星星（都是 1/2 拍以上）。
+  return Math.max(raw, SLIDE_MIN_SPAN_MS);
+}
+
 /** 歌曲总时长（毫秒），未加载时按 2 分钟兜底 */
 function songDurationMs() {
   if (songReady() && songDuration() > 0) return songDuration() * 1000;
@@ -652,6 +675,11 @@ const SLIDE_FINGER_RATIO = 0.22;
 
 // 星星滑到终点之后，还允许这么久之内指到（给玩家反应余量）
 const SLIDE_GRACE_MS = 800;
+
+// 星星滑动的时长下限（毫秒）。
+// 谱面里最细的星星是 1/8 拍（137BPM 下约 55ms），人手根本来不及完成滑动，
+// 尾判必然全 MISS。给一个下限保证可玩；正常的星星都是 1/2 拍以上，不受影响。
+const SLIDE_MIN_SPAN_MS = 160;
 
 // 星星：手指要滑到终点多近才算完成（比接住的 0.22 稍宽）
 const SLIDE_END_RATIO = 0.28;
@@ -1365,10 +1393,13 @@ function buildChartFromSimai(parsed) {
         // 原版 maimai 的星星要在起点接住（首判），一路跟到终点（尾判），
         // 两段各算一次判定。这里用 tailTime 表示「滑到终点」的时刻。
         //
-        // 用 noteTravelTime() 而不是 starTravelTime()：
-        // 星星的「出现 → 到起点」和「起点 → 终点」用同一时长，
-        // 这样视觉进度和判定节奏一致，不会出现「已经滑到终点但进度条没走完」。
-        tailTime: n.hitTime + noteTravelTime(),
+        // ★ 终点时间必须来自谱面的 [x:y] 时长（durationBeats），
+        //   不能用 noteTravelTime()（那只是音符飞行的渲染时长）。
+        //   之前写成 hitTime + noteTravelTime()，等于让星星按「飞多长时间」
+        //   去滑，和音乐的小节结构毫无关系 —— 所以怎么都对不上鼓点。
+        //
+        //   [4:3] = 3/4 拍，[2:1] = 1/2 拍，乘上每拍毫秒数才是真实时长。
+        tailTime: n.hitTime + slideSpanMs(n),
         headJudged: false,     // 首判是否已完成（起点接住）
         tailJudged: false,     // 尾判是否已完成（滑到终点）
         sliding: false,        // 是否正在滑动中
