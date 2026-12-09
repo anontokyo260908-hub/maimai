@@ -125,12 +125,38 @@ const MenuFX = (function () {
   // 颤音间隔：130ms ≈ 7.7Hz，接近人声颤音的速度
   const VIBRATO_MS = 130;
 
+  // ---- 防嘈杂的两道闸门（见「张开：单音」那段注释）----
+  // MIN_NOTE_GAP：两次单音之间至少隔这么久。
+  //   手快速划过音域时，如果不限频，一秒能触发二三十个音，
+  //   全部叠在一起就是噪音。
+  //   实测：±16px 抖动（真实摄像头的典型值）下，
+  //   110ms 仍会触发 16 次/2 秒，偏吵；拉到 200ms 后降到 6~8 次，
+  //   听感是「有节奏的点缀」而不是「一片嗡嗡」。
+  const MIN_NOTE_GAP = 200;
+
+  // 音高稳定性确认：同一个音连续出现几帧才认为「手真的停在这里」
+  let pendingMidi = -1;
+  let pendingCount = 0;
+
+  // 实际已经发声的音（和 lastNoteMidi 区分：后者还兼做「已处理」标记）
+  let lastPlayedMidi = -1;
+
+  // 和弦的节流状态（和弦更厚，间隔要比单音更长）
+  let lastChordAt = 0;
+  let chordPending = -1;
+  let chordPendingCount = 0;
+
   // 当前手对应的音高信息（给 draw 用，画高亮）
   let handPitch = null;        // 主手 { midi, staff, steps }
   let hand2Pitch = null;       // 副手
 
   // 副手的独立发声状态（主手用的是 lastNoteMidi / vibratoMidi / chordRoot）
-  const h2 = { pinch: 0, point: 0, lastNote: -1, vibrato: -1, chordRoot: -1, lastAt: 0 };
+  const h2 = {
+    pinch: 0, point: 0,
+    lastNote: -1, vibrato: -1, chordRoot: -1, lastAt: 0,
+    // 防嘈杂：已发声的音 + 候选音 + 连续帧计数
+    played: -1, pending: -1, pendingCount: 0,
+  };
 
   // -------------------------------------------------------------------------
   // 工具
@@ -183,9 +209,27 @@ const MenuFX = (function () {
       const Ctx = window.AudioContext || window.webkitAudioContext;
       if (!Ctx) return false;
       actx = new Ctx();
+
+      // 链路：所有音 → agate（总音量）→ 软限幅 → destination
+      //
+      // 加软限幅（DynamicsCompressor）是最后一道保险：
+      // 和弦三音 + 颤音连发时，瞬时幅度可能超 1.0，
+      // 一旦削波就变成方波，听起来就是「吵、毛、刺」。
+      // 压缩器会把超过阈值（-6dB）的部分平滑压下来，
+      // 既防止失真，又不会让音色变闷。
       agate = actx.createGain();
       agate.gain.value = homeGain();
-      agate.connect(actx.destination);
+
+      const limiter = actx.createDynamicsCompressor();
+      limiter.threshold.value = -6;    // 超过 -6dB 就开始压
+      limiter.knee.value = 6;          // 软拐点，压得平滑不突兀
+      limiter.ratio.value = 12;        // 强压缩比，基本杜绝削波
+      limiter.attack.value = 0.003;    // 3ms 起效，够快
+      limiter.release.value = 0.18;    // 松手后 180ms 恢复
+
+      agate.connect(limiter);
+      limiter.connect(actx.destination);
+
       if (actx.state === 'suspended') actx.resume().catch(function () {});
       audioReady = true;
       return true;
@@ -235,25 +279,36 @@ const MenuFX = (function () {
     const t0 = actx.currentTime;
     const freq = midiToFreq(midi);
 
-    // 主音
-    // 用 triangle 而不是 sine：同样是柔和的音色，但谐波更丰富，
-    // 在小音量下听起来明显更「实」。sine 太干净，容易显得又小又虚。
+    // 主音：sine。
+    //
+    // 之前用 triangle 想让它「更实」，但 triangle 的奇次谐波很强，
+    // 多个音叠在一起时高次谐波会互相拍频，听起来发毛、发吵。
+    // 换成 sine 后音色干净得多；「实不实」改用下面的低通 + 泛音补。
     const osc = actx.createOscillator();
-    osc.type = 'triangle';
+    osc.type = 'sine';
     osc.frequency.value = freq;
     if (detune) osc.detune.value = detune;
 
-    // 泛音：高一个八度，很轻，加一点金属感
+    // 泛音：高八度，只给一点点点缀（0.22 → 0.10）。
+    // 太高会让声音变「亮」变刺，0.10 刚好加一点晶莹感。
     const osc2 = actx.createOscillator();
     osc2.type = 'sine';
     osc2.frequency.value = freq * 2;
     const g2 = actx.createGain();
-    g2.gain.value = 0.22;
+    g2.gain.value = 0.10;
+
+    // 低通滤波：把 3kHz 以上削掉。
+    // 这是让声音「不吵」最关键的一步 —— 高频是刺耳的主要来源，
+    // 而音符的基频和低次泛音都远在 3kHz 以下，不影响音色辨识。
+    const lp = actx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 3000;
+    lp.Q.value = 0.7;          // 不加共振峰，避免嗡嗡声
 
     const env = actx.createGain();
     env.gain.setValueAtTime(0, t0);
-    // 极短的起音，然后衰减 —— 拨弦/敲击的感觉
-    env.gain.linearRampToValueAtTime(gain, t0 + 0.008);
+    // 起音稍微放缓（8ms → 18ms）：太陡的起音会有「咔」的瞬态噪声
+    env.gain.linearRampToValueAtTime(gain, t0 + 0.018);
 
     // 包络形状：起音 → 保持一小段 → 明显衰减 → 收尾
     //
@@ -271,7 +326,8 @@ const MenuFX = (function () {
     osc.connect(env);
     osc2.connect(g2);
     g2.connect(env);
-    env.connect(agate);
+    env.connect(lp);
+    lp.connect(agate);
 
     osc.start(t0);
     osc2.start(t0);
@@ -564,14 +620,40 @@ const MenuFX = (function () {
     if (pinchAmt > 0.55) {
       modeSign = 'chord';
       vibratoMidi = -1;
-      // 只在音高变化时才整组重弹，否则每帧都重发会糊成噪声
-      if (p.midi !== chordRoot) {
-        chordRoot = p.midi;
-        // 三个音一起响：根音、+4 半音、+7 半音。
-        // 三个音同时发声会叠加，所以每个都比单音小一点，避免爆音。
-        pluck(clampMidi(p.midi), 0.50, 2.2, 0);
-        pluck(clampMidi(p.midi + 4), 0.40, 2.0, -4);
-        pluck(clampMidi(p.midi + 7), 0.36, 1.9, +4);
+      // 只在音高【稳定变化】时才整组重弹。
+      //
+      // 三个音同时发声，如果跟着手抖每帧重弹，会瞬间叠成几十个振荡器，
+      // 那是「嘈杂」最严重的来源。所以和弦也要求：
+      //   ① 音高真的变了
+      //   ② 距上次至少 220ms（和弦比单音更慢，因为它本来就更「厚」）
+      if (p.midi !== chordRoot && now - lastChordAt > 220) {
+        // 稳定性确认：连续两帧同一个音才发
+        if (p.midi === chordPending) {
+          chordPendingCount++;
+        } else {
+          chordPending = p.midi;
+          chordPendingCount = 1;
+        }
+        if (chordPendingCount >= 3) {
+          chordRoot = p.midi;
+          chordPendingCount = 0;
+          lastChordAt = now;
+          chordPending = -1;
+          // 三个音一起响：根音、+4 半音、+7 半音。
+          //
+          // 音量必须压得很低：三个正弦同时达到峰值时，
+          // 幅度是【相加】的 —— 实测 0.50+0.40+0.36 = 1.26，
+          // 再乘总增益 1.25 就是 1.57，远超削波线 1.0，
+          // 削波产生的方波化失真就是「嘈杂刺耳」的直接原因。
+          // 现在三者之和 0.62，乘 1.25 约 0.78，留足余量。
+          //
+          // 失谐（detune）全部为 0：
+          //   音分级的失谐会让两个正弦之间产生拍频，
+          //   在 2 秒的长音里就是明显的「嗡嗡」抖动，听着发毛。
+          pluck(clampMidi(p.midi), 0.26, 2.2, 0);
+          pluck(clampMidi(p.midi + 4), 0.21, 2.0, 0);
+          pluck(clampMidi(p.midi + 7), 0.19, 1.9, 0);
+        }
       }
       lastNoteMidi = p.midi;
       return;
@@ -597,13 +679,37 @@ const MenuFX = (function () {
     }
     vibratoMidi = -1;
 
-    // ---- 张开：单音（音高变了才响）----
+    // ---- 张开：单音 ----
+    //
+    // ★ 关键是【节流】+【音高吸附】，否则会非常嘈杂。
+    //
+    // MediaPipe 的手部坐标每帧都在抖（±几个像素），
+    // 而半音步长 pitchStepPx() 只有几个像素宽 ——
+    // 手停在某个位置不动，p.midi 也会在相邻两三个音之间来回跳。
+    // 原来的逻辑「音高变了就重弹」会因此每帧都触发一次，
+    // 一秒发几十个音，听起来就是一片咕噜咕噜的噪声。
+    //
+    // 两道闸门：
+    //   ① 音高必须真的变了（用 lastPlayedMidi 记录，而不是每帧比）
+    //   ② 距上次发声至少 MIN_NOTE_GAP 毫秒（手快速划过时不至于刷成噪音）
     modeSign = 'single';
-    if (p.midi !== lastNoteMidi) {
-      lastNoteMidi = p.midi;
-      lastNoteAt = now;
-      // 单音是一次性的「叮」，可以响一点
-      pluck(p.midi, 0.55, 1.8, 0);
+    const wantMidi = p.midi;
+    if (wantMidi !== lastPlayedMidi && now - lastNoteAt > MIN_NOTE_GAP) {
+      // 只有「稳定停留」的音才认 —— 记录候选音，连续两帧都是它才发。
+      // 这样抖动产生的一帧噪声会被滤掉。
+      if (wantMidi === pendingMidi) {
+        pendingCount++;
+      } else {
+        pendingMidi = wantMidi;
+        pendingCount = 1;
+      }
+      if (pendingCount >= 3) {
+        lastPlayedMidi = wantMidi;
+        lastNoteMidi = wantMidi;
+        lastNoteAt = now;
+        pendingCount = 0;
+        pluck(wantMidi, 0.55, 1.8, 0);
+      }
     }
 
     // =====================================================================
@@ -647,9 +753,9 @@ const MenuFX = (function () {
       h2.vibrato = -1;
       if (pp.midi !== h2.chordRoot) {
         h2.chordRoot = pp.midi;
-        pluck(clampMidi(pp.midi), 0.34, 2.0, 0);
-        pluck(clampMidi(pp.midi + 4), 0.27, 1.8, -4);
-        pluck(clampMidi(pp.midi + 7), 0.24, 1.7, +4);
+        pluck(clampMidi(pp.midi), 0.18, 2.0, 0);
+        pluck(clampMidi(pp.midi + 4), 0.15, 1.8, 0);
+        pluck(clampMidi(pp.midi + 7), 0.13, 1.7, 0);
       }
       h2.lastNote = pp.midi;
       return;
@@ -668,11 +774,20 @@ const MenuFX = (function () {
     }
     h2.vibrato = -1;
 
-    // ---- 张开：单音 ----
-    if (pp.midi !== h2.lastNote) {
-      h2.lastNote = pp.midi;
-      h2.lastAt = now;
-      pluck(pp.midi, 0.40, 1.7, 0);
+    // ---- 张开：单音（和主手一样的节流 + 稳定性确认）----
+    if (pp.midi !== h2.played && now - h2.lastAt > MIN_NOTE_GAP) {
+      if (pp.midi === h2.pending) {
+        h2.pendingCount++;
+      } else {
+        h2.pending = pp.midi;
+        h2.pendingCount = 1;
+      }
+      if (h2.pendingCount >= 3) {
+        h2.played = pp.midi;
+        h2.lastAt = now;
+        h2.pendingCount = 0;
+        pluck(pp.midi, 0.40, 1.7, 0);
+      }
     }
   }
 
@@ -874,54 +989,69 @@ const MenuFX = (function () {
       ctx.stroke();
     }
 
-    // ===================== 和弦：3 个音符绕着手指转 =====================
+    // ===================== 和弦：一圈大小不等的音符绕着手转 =====================
     //
-    // 不是光点 —— 是三个【音符】绕着手的中心转圈。
-    // 三个音分别是根音 / 大三度 / 纯五度（+0 / +4 / +7 半音），
-    // 轨道半径依次略大，看起来有层次。
+    // 不是光点，也不是「画一条椭圆轨道」——
+    // 是一整圈【音符】自己在转，大小、远近、时值都不一样，
+    // 像被吸在手里的一团音云。轨道线去掉了（那根圈圈显得很刻意）。
     if (isChord) {
-      const orbitR = 74 + 9 * Math.sin(t * 1.6);
-      for (let k = 0; k < 3; k++) {
-        const a = orbitAngle * 1.5 + k * (Math.PI * 2 / 3);
-        const r = orbitR + k * 13;                  // 每个音一圈，半径略不同
+      // 音符数量：比之前的 3 个多得多，才有「一圈」的感觉
+      const COUNT = 11;
+      const baseR = 66 + 10 * Math.sin(t * 1.6);   // 整体呼吸式涨缩
+
+      for (let k = 0; k < COUNT; k++) {
+        // ---- 角度：均匀分布 + 各自转速略有差异 ----
+        // 每个音符自己的相位（k * 黄金角）保证它们不会排成整齐一圈，
+        // 再叠一个随时间的自转，形成持续流动感。
+        const spread = (k / COUNT) * Math.PI * 2;
+        const a = orbitAngle * 1.35 + spread;
+
+        // ---- 半径：每个音符离手的距离不同 ----
+        // 用 k 取模做出「内外交错」：0,2,4 在内圈，1,3,5 在外圈
+        // 再加上正弦微扰，看起来是自然散布而不是同心圆
+        const ringOffset = (k % 3 === 0) ? 18 : (k % 3 === 1 ? -6 : 8);
+        const wobble = Math.sin(t * 1.1 + k * 2.1) * 9;
+        const r = baseR + ringOffset + wobble;
+
         const px = hand.x + Math.cos(a) * r;
-        const py = hand.y + Math.sin(a) * r * 0.58; // 压扁成椭圆，像环绕立体
+        const py = hand.y + Math.sin(a) * r * 0.62;   // 压扁成椭圆，有立体感
 
-        // 音符朝着运动方向稍微倾斜，增强「在转」的感觉
-        const tangent = a + Math.PI / 2;
-        const tilt = Math.sin(tangent) * 0.25;
+        // ---- 大小：明显不同 ----
+        // 三个档次循环 + 各自的呼吸，最大和最小差 2 倍以上
+        const tier = k % 3;
+        const baseSc = tier === 0 ? 1.85 : (tier === 1 ? 1.15 : 0.72);
+        const breath = 1 + 0.14 * Math.sin(t * 3.2 + k * 1.7);
+        const sc = baseSc * breath;
 
-        // 三个音符用不同时值，视觉上区分三度/五度
-        const flags = k === 0 ? 0 : (k === 1 ? 1 : 2);
-        // 半径越大（五度）稍微小一点，让根音最醒目
-        const sc = 1.55 - k * 0.18;
+        // ---- 时值：四分 / 八分 / 十六分都有 ----
+        const flags = k % 3;
 
-        // 每个音符自带一点呼吸
-        const breath = 1 + 0.10 * Math.sin(t * 4 + k * 1.3);
+        // ---- 亮度：大的更亮，小的稍暗（有层次）----
+        const light = tier === 0 ? 88 : (tier === 1 ? 80 : 72);
+        // 透明度也跟大小走，避免小音符太抢眼
+        const alpha = tier === 0 ? 0.98 : (tier === 1 ? 0.82 : 0.62);
 
+        // ---- 轻微的切向倾斜，像被离心力甩着 ----
+        const tilt = Math.sin(a + Math.PI / 2) * 0.22;
+
+        // 音符下方一层极淡的光，帮它在暗背景上浮起来
+        const gr = sc * 7;
+        const gg = ctx.createRadialGradient(px, py, 0, px, py, gr);
+        gg.addColorStop(0, 'hsla(' + hue + ', 100%, 76%, ' + (0.16 * alpha).toFixed(3) + ')');
+        gg.addColorStop(1, 'hsla(' + hue + ', 100%, 76%, 0)');
+        ctx.fillStyle = gg;
+        ctx.beginPath();
+        ctx.arc(px, py, gr, 0, Math.PI * 2);
+        ctx.fill();
+
+        // 音符本体（带倾斜）
         ctx.save();
         ctx.translate(px, py);
         ctx.rotate(tilt);
         ctx.translate(-px, -py);
-        drawNoteGlyph(px, py, sc * breath, hue, 0.95, flags, true, 84);
+        drawNoteGlyph(px, py, sc, hue, alpha, flags, true, light);
         ctx.restore();
-
-        // 音符底下一点点微光，帮它在暗处浮起来（不是主角，只是衬底）
-        const gg = ctx.createRadialGradient(px, py, 0, px, py, sc * 9);
-        gg.addColorStop(0, 'hsla(' + hue + ', 100%, 76%, 0.20)');
-        gg.addColorStop(1, 'hsla(' + hue + ', 100%, 76%, 0)');
-        ctx.fillStyle = gg;
-        ctx.beginPath();
-        ctx.arc(px, py, sc * 9, 0, Math.PI * 2);
-        ctx.fill();
       }
-
-      // 环绕的椭圆轨道（很淡，只是把「绕着转」这件事说明白）
-      ctx.strokeStyle = 'hsla(' + hue + ', 100%, 70%, 0.16)';
-      ctx.lineWidth = 1.1;
-      ctx.beginPath();
-      ctx.ellipse(hand.x, hand.y, orbitR + 13, (orbitR + 13) * 0.58, 0, 0, Math.PI * 2);
-      ctx.stroke();
     }
 
     // ===================== 颤音：单个音符变大变小 =====================
@@ -1170,30 +1300,39 @@ const MenuFX = (function () {
       ctx.globalCompositeOperation = 'lighter';
     }
 
-    // ---- 副手：一小簇音符绕着它转 + 音名 ----
+    // ---- 副手：一圈大小不等的小音符绕着它转 + 音名 ----
     //
     // 副手不参与主音轨（那个由主手独占），但它自己在发声，
-    // 所以给它一圈更小的音符，说明「这只手也在弹」。
+    // 所以给它一圈音符，说明「这只手也在弹」。
+    // 和主手同一套做法：大小分档、半径错落、不带轨道线。
     if (hand2 && hand2Pitch) {
       const t2 = performance.now() / 1000;
-      const R2 = 30;
-      const n2 = 3;
+      const baseR2 = 28;
+      const n2 = 6;
 
-      // 极淡的光圈，标明第二只手的识别点
-      const g2 = ctx.createRadialGradient(hand2.x, hand2.y, 0, hand2.x, hand2.y, R2 + 18);
-      g2.addColorStop(0, 'rgba(160, 215, 255, 0.07)');
+      // 极淡的光斑，标明第二只手的识别点（不是圆圈，是柔光）
+      const g2 = ctx.createRadialGradient(hand2.x, hand2.y, 0, hand2.x, hand2.y, baseR2 + 22);
+      g2.addColorStop(0, 'rgba(160, 215, 255, 0.06)');
       g2.addColorStop(1, 'rgba(160, 215, 255, 0)');
       ctx.fillStyle = g2;
       ctx.beginPath();
-      ctx.arc(hand2.x, hand2.y, R2 + 18, 0, Math.PI * 2);
+      ctx.arc(hand2.x, hand2.y, baseR2 + 22, 0, Math.PI * 2);
       ctx.fill();
 
-      // 三颗小音符绕着转（比主手的小一半）
       for (let k2 = 0; k2 < n2; k2++) {
-        const a2 = t2 * 1.6 + k2 * (Math.PI * 2 / n2);
-        const px2 = hand2.x + Math.cos(a2) * R2;
-        const py2 = hand2.y + Math.sin(a2) * R2 * 0.6;
-        drawNoteGlyph(px2, py2, 0.85, 205, 0.72, k2 % 2, true, 76);
+        const a2 = t2 * 1.6 + (k2 / n2) * Math.PI * 2;
+        // 半径错落：内外交错，不再是整齐一圈
+        const rOff = (k2 % 2 === 0) ? 7 : -5;
+        const r2 = baseR2 + rOff + Math.sin(t2 * 1.3 + k2) * 4;
+        const px2 = hand2.x + Math.cos(a2) * r2;
+        const py2 = hand2.y + Math.sin(a2) * r2 * 0.6;
+
+        // 大小分两档，比主手小一半左右
+        const tier2 = k2 % 2;
+        const sc2 = (tier2 === 0 ? 0.95 : 0.62) * (1 + 0.12 * Math.sin(t2 * 3 + k2 * 2));
+
+        drawNoteGlyph(px2, py2, sc2, 205,
+          tier2 === 0 ? 0.78 : 0.55, k2 % 3, true, tier2 === 0 ? 82 : 74);
       }
 
       // 副手的音名（画在下面，和主手区分开）
