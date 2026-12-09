@@ -51,7 +51,7 @@ const MenuFX = (function () {
   let sparks = [];
   let grid = null;
   let prevHand = null;
-  let hand = null;
+  let hand = null;             // { x, y, gyro } 当前手掌；null = 没识别到
 
   let hotBtnId = null;
   let running = false;
@@ -59,6 +59,15 @@ const MenuFX = (function () {
   let lastT = 0;
   let phase = 0;
   let statusAcc = 0;
+
+  // ---- 手势交互的平滑状态 ----
+  // 手势分类会抖，直接拿去驱动粒子会忽聚忽散。
+  // 这三个都做时间缓动，过渡才顺。
+  let pinchAmt = 0;            // 0=张开 1=完全捏合
+  let pointAmt = 0;            // 0=没伸手 1=明确伸着手指
+  let orbitAngle = 0;          // 手指环绕用的累计角度
+  let orbitSpeed = 0;          // 环绕转速（缓动后）
+  let gestureName = '';        // 当前识别到的原始手势名（调试/提示用）
 
   // -------------------------------------------------------------------------
   // 工具
@@ -203,6 +212,104 @@ const MenuFX = (function () {
   }
 
   // -------------------------------------------------------------------------
+  // 手势对粒子的作用
+  // -------------------------------------------------------------------------
+  /**
+   * 算出手势要把某个点「掰」到哪里。
+   *
+   * 两种状态，都是强交互 —— 手一动，粒子立刻成规模地跟着变：
+   *
+   *   捏合（pinchAmt→1）：粒子被吸向掌心，越近吸得越狠，
+   *       最后缩成一小团在手里，外围基本被抽空。
+   *   伸手指（pointAmt→1）：粒子绕着指尖转圈，半径拉开成一圈光弧，
+   *       像手指搅动水面带出来的漩涡。
+   *
+   * 返回 { x, y, w } —— w 是「被这股力影响的程度」0~1，
+   * 画的时候用 w 提亮 + 加长拖尾，看起来才像被手真正抓住了。
+   */
+  function gestureWarp(x, y, out, scale) {
+    out.x = x; out.y = y; out.w = 0;
+    if (!hand) return out;
+
+    const mul = scale === undefined ? 1 : scale;
+    const dx = x - hand.x;
+    const dy = y - hand.y;
+    const d = Math.sqrt(dx * dx + dy * dy) || 0.0001;
+
+    // ---- 捏合：往掌心收 ----
+    if (pinchAmt > 0.01) {
+      // 影响半径随捏合程度一起变长：张开时不管，捏下去之后
+      // 整个屏幕都感觉得到（否则只有手心一小块动了，看起来毫无反馈）。
+      const R = 240 + 560 * pinchAmt;
+      if (d < R) {
+        const falloff = 1 - d / R;
+        // 保底力度 0.80：远处的粒子也要被明显拉进来。
+        // 这是「从原始位置一步插值到目标」的单次 lerp（不是逐帧累积），
+        // 所以保底值太小的话，离得远的粒子最终只挪了 60%，凑不拢。
+        const pull = pinchAmt * (0.80 + 0.20 * falloff * falloff) * mul;
+        // 目标半径 45px：聚成手里一个「球」（直径约 90px）。
+        // 太小（比如 14px）会让 900 个点完全重叠，糊成一个白点，
+        // 反而看不出是粒子聚过来了。
+        const targetR = 45 + 130 * (1 - pinchAmt);
+        const k = Math.min(pull, 0.985);
+        // 整体跟着时间缓慢自转 —— 聚在手里的粒子是「转」的，
+        // 静止的一坨看起来像贴图，转起来才像被手吸住的漩涡。
+        const swirl = pinchAmt * 1.25;
+        const a = Math.atan2(dy, dx) + phase * swirl;
+        const wantX = hand.x + Math.cos(a) * targetR;
+        const wantY = hand.y + Math.sin(a) * targetR;
+        out.x += (wantX - out.x) * k;
+        out.y += (wantY - out.y) * k;
+        out.w = Math.max(out.w, k);
+      }
+    }
+
+    // ---- 伸手指：绕着指尖转 ----
+    if (pointAmt > 0.01) {
+      const R = 250 + 420 * pointAmt;
+      if (d < R) {
+        const falloff = 1 - d / R;
+        // 半径拉到一圈轨道上，再把角度整体转 orbitAngle
+        const ringR = 64 + 40 * Math.sin(d * 0.012 + orbitAngle);
+        const a = Math.atan2(dy, dx) + orbitAngle * 0.85;
+        const wantX = hand.x + Math.cos(a) * ringR;
+        const wantY = hand.y + Math.sin(a) * ringR;
+        const k = Math.min(pointAmt * (0.52 + 0.48 * falloff) * mul, 0.94);
+        out.x += (wantX - out.x) * k;
+        out.y += (wantY - out.y) * k;
+        out.w = Math.max(out.w, k);
+      }
+    }
+
+    return out;
+  }
+
+  let _warp = { x: 0, y: 0, w: 0 };
+
+  // 调试统计：这一帧所有亮点离手的平均距离（__state 用）
+  let _dbgSumDist = 0;
+  let _dbgCount = 0;
+
+  /** 每帧推进手势缓动 */
+  function stepGesture(dt) {
+    const k = Math.min(dt / 16.67, 2.4);
+
+    const wantPinch = hand ? (hand.gyro === 'pinch' ? 1 : 0) : 0;
+    const wantPoint = hand ? (hand.gyro === 'point' ? 1 : 0) : 0;
+
+    // 捏合要快（抓得住才像抓），松开稍慢（有黏性）
+    const pinchRate = wantPinch > pinchAmt ? 0.30 : 0.12;
+    const pointRate = wantPoint > pointAmt ? 0.26 : 0.10;
+
+    pinchAmt += (wantPinch - pinchAmt) * pinchRate * k;
+    pointAmt += (wantPoint - pointAmt) * pointRate * k;
+
+    // 手指环绕：伸着手指时持续转，松开就慢慢停
+    orbitSpeed += ((wantPoint ? 0.075 : 0) - orbitSpeed) * 0.12 * k;
+    orbitAngle += orbitSpeed * k;
+  }
+
+  // -------------------------------------------------------------------------
   // 绘制
   // -------------------------------------------------------------------------
   const HUE_BUCKETS = 24;
@@ -239,12 +346,21 @@ const MenuFX = (function () {
       let pg = gridAt(prevX, prevY);
       if (pg) { prevY += pg.y * 0.9; }
       let prevXX = prevX + (pg ? pg.x * 0.9 : 0);
+      // 起点也要过一遍手势变形，否则第一段线是从"没变形"突然拉过来的。
+      // 丝用 0.5 的强度：它要负责「整片海还在流动」的底色，
+      // 拉太狠会全部叠成一坨，反而看不出是水了。
+      gestureWarp(prevXX, prevY, _warp, 0.5);
+      prevXX = _warp.x; prevY = _warp.y;
 
       for (let x = prevX + SAMPLE_STEP; x < W + 160; x += SAMPLE_STEP) {
         let y = strandY(st, x);
         let xx = x;
         const g = gridAt(x, y);
         if (g) { xx += g.x * 0.9; y += g.y * 0.9; }
+
+        // 手势交互：捏合往手里收、伸手指绕圈转
+        gestureWarp(xx, y, _warp, 0.5);
+        xx = _warp.x; y = _warp.y;
 
         // 颜色沿 x 连续变化 —— 这一道浪就是一条渐变彩丝
         const hue = st.hueBase + x * 0.035 + phase * 6;
@@ -273,6 +389,9 @@ const MenuFX = (function () {
     const sparkPaths = [];
     for (let b = 0; b < HUE_BUCKETS; b++) sparkPaths.push(new Path2D());
 
+    _dbgSumDist = 0;
+    _dbgCount = 0;
+
     for (let i = 0; i < sparks.length; i++) {
       const sp = sparks[i];
       const st = strands[sp.si];
@@ -295,9 +414,23 @@ const MenuFX = (function () {
       let xx = x;
       if (g) { xx += g.x * 1.15; y += g.y * 1.15; }
 
-      // 拖尾沿【切线】方向 —— 静止时也是流线，不是点
+      // 手势交互：捏合收进手里 / 伸手指绕着转。
+      // 亮点用满强度 1.0 —— 它们才是「被抓住的粒子」，
+      // 收进手心的视觉冲击全靠这一层。
+      gestureWarp(xx, y, _warp, 1.0);
+      xx = _warp.x; y = _warp.y;
+
+      // 调试统计（不影响渲染）
+      if (hand) {
+        _dbgSumDist += Math.hypot(xx - hand.x, y - hand.y);
+        _dbgCount++;
+      }
+
+      // 拖尾沿【切线】方向 —— 静止时也是流线，不是点。
+      // 被手势抓住的点（w 大）拖尾更长，看起来像被拽出一道尾迹。
       const slope = strandSlope(st, x);
-      const len = (4 + sp.size * 2.2) * (0.6 + crestBoost * 0.8);
+      const gust = 1 + _warp.w * 2.6;
+      const len = (4 + sp.size * 2.2) * (0.6 + crestBoost * 0.8) * gust;
       const inv = 1 / Math.hypot(1, slope);
       const tx = -len * inv;
       const ty = -len * slope * inv;
@@ -340,24 +473,63 @@ const MenuFX = (function () {
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
 
-    const R = 76;
-    const g = ctx.createRadialGradient(hand.x, hand.y, 0, hand.x, hand.y, R);
-    g.addColorStop(0, 'rgba(130, 225, 255, 0.09)');
-    g.addColorStop(0.6, 'rgba(90, 190, 255, 0.04)');
-    g.addColorStop(1, 'rgba(90, 190, 255, 0)');
+    // 手的颜色跟着手势变：
+    //   捏合 → 金色（和游戏里「捏合」状态一致）
+    //   手指 → 粉色（和游戏里「手指」状态一致）
+    //   张开 → 青色
+    const isPinch = pinchAmt > 0.35;
+    const isPoint = pointAmt > 0.35 && !isPinch;
+    const col = isPinch ? '255, 213, 74' : (isPoint ? '255, 130, 200' : '130, 225, 255');
+
+    // 捏合时手的核心收紧变亮；伸手指时散开成一圈
+    const coreR = isPinch ? 34 - 8 * pinchAmt : (isPoint ? 62 + 10 * pointAmt : 76);
+    const g = ctx.createRadialGradient(hand.x, hand.y, 0, hand.x, hand.y, coreR);
+    g.addColorStop(0, 'rgba(' + col + ', ' + (0.16 + 0.24 * Math.max(pinchAmt, pointAmt)).toFixed(3) + ')');
+    g.addColorStop(0.55, 'rgba(' + col + ', 0.06)');
+    g.addColorStop(1, 'rgba(' + col + ', 0)');
     ctx.fillStyle = g;
     ctx.beginPath();
-    ctx.arc(hand.x, hand.y, R, 0, Math.PI * 2);
+    ctx.arc(hand.x, hand.y, coreR, 0, Math.PI * 2);
     ctx.fill();
 
-    for (let i = 0; i < 2; i++) {
-      const ph = ((t * 0.9 + i * 0.5) % 1);
-      const rr = 16 + ph * 58;
-      ctx.strokeStyle = 'rgba(150, 235, 255, ' + (0.22 * (1 - ph)).toFixed(3) + ')';
-      ctx.lineWidth = 1.2;
+    // 捏合：往里缩的同心圈，强化「正在收拢」
+    if (isPinch) {
+      for (let i = 0; i < 2; i++) {
+        const ph = ((t * 1.8 + i * 0.5) % 1);
+        const rr = 90 * (1 - ph) + 14;
+        ctx.strokeStyle = 'rgba(' + col + ', ' + (0.5 * (1 - ph) * pinchAmt).toFixed(3) + ')';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(hand.x, hand.y, rr, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    } else if (isPoint) {
+      // 伸手指：一圈轨道环 + 几个沿环跑的点，暗示「粒子在绕着转」
+      const ringR = 54 + 40 * Math.sin(orbitAngle * 0.7);
+      ctx.strokeStyle = 'rgba(' + col + ', ' + (0.30 * pointAmt).toFixed(3) + ')';
+      ctx.lineWidth = 1.4;
       ctx.beginPath();
-      ctx.arc(hand.x, hand.y, rr, 0, Math.PI * 2);
+      ctx.arc(hand.x, hand.y, ringR, 0, Math.PI * 2);
       ctx.stroke();
+
+      for (let i = 0; i < 3; i++) {
+        const a = orbitAngle * 1.6 + i * (Math.PI * 2 / 3);
+        ctx.fillStyle = 'rgba(' + col + ', ' + (0.65 * pointAmt).toFixed(3) + ')';
+        ctx.beginPath();
+        ctx.arc(hand.x + Math.cos(a) * ringR, hand.y + Math.sin(a) * ringR, 2.6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else {
+      // 张开：原来的扩散水纹
+      for (let i = 0; i < 2; i++) {
+        const ph = ((t * 0.9 + i * 0.5) % 1);
+        const rr = 16 + ph * 58;
+        ctx.strokeStyle = 'rgba(' + col + ', ' + (0.22 * (1 - ph)).toFixed(3) + ')';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(hand.x, hand.y, rr, 0, Math.PI * 2);
+        ctx.stroke();
+      }
     }
 
     ctx.restore();
@@ -493,6 +665,7 @@ const MenuFX = (function () {
     lastT = now;
     phase += dt * 0.001;
 
+    stepGesture(dt);
     decayGrid();
     injectHand(hand);
     draw();
@@ -508,13 +681,42 @@ const MenuFX = (function () {
   function setHands(hands) {
     let ok = false;
     if (hands && hands.length) {
-      const p = hands[0] && hands[0].points && hands[0].points[0];
+      const h = hands[0];
+      const p = h && h.points && h.points[0];
       if (p && Number.isFinite(p.x) && Number.isFinite(p.y)) {
-        hand = { x: p.x, y: p.y };
+        // 识别手部状态，用来驱动粒子。
+        //
+        // 不能只看 hand.gesture（模型分类会抖，且 'None' 很常见），
+        // 再加一层几何判据兜底：
+        //   捏合 = 拇指尖和食指尖挨得很近（按手掌尺寸归一化）
+        //   手指 = 食指明显比中指伸得远，或模型直接说 Pointing_Up
+        const gname = h.gesture || 'None';
+        let gyro = 'open';
+
+        const thumb = h.points[4];
+        const index = h.points[8];
+        const middle = h.points[12];
+
+        if (thumb && index && middle) {
+          const handScale = Math.hypot(p.x - middle.x, p.y - middle.y) || 1;
+          const pinchRatio = Math.hypot(thumb.x - index.x, thumb.y - index.y) / handScale;
+
+          const dIndex = Math.hypot(index.x - p.x, index.y - p.y);
+          const dMiddle = Math.hypot(middle.x - p.x, middle.y - p.y);
+
+          if (pinchRatio < 0.30 || gname === 'Closed_Fist') {
+            gyro = 'pinch';
+          } else if (gname === 'Pointing_Up' || (dIndex > dMiddle * 1.18 && pinchRatio > 0.42)) {
+            gyro = 'point';
+          }
+        }
+
+        hand = { x: p.x, y: p.y, gyro };
+        gestureName = gyro;
         ok = true;
       }
     }
-    if (!ok) { hand = null; prevHand = null; }
+    if (!ok) { hand = null; prevHand = null; gestureName = ''; }
   }
 
   function init() {
@@ -552,5 +754,20 @@ const MenuFX = (function () {
     init();
   }
 
-  return { init, stop, setHands, renderStatus };
+  return {
+    init, stop, setHands, renderStatus,
+    /** 调试用：查看手势缓动的内部状态（不参与游戏逻辑） */
+    __state() {
+      return {
+        hasHand: !!hand,
+        hand: hand ? { x: Math.round(hand.x), y: Math.round(hand.y), gyro: hand.gyro } : null,
+        pinchAmt: +pinchAmt.toFixed(3),
+        pointAmt: +pointAmt.toFixed(3),
+        orbitAngle: +orbitAngle.toFixed(2),
+        // 亮点离手的平均距离：捏合时应该明显变小
+        avgSparkDist: _dbgCount ? Math.round(_dbgSumDist / _dbgCount) : -1,
+        sparkCount: _dbgCount,
+      };
+    },
+  };
 })();

@@ -3426,7 +3426,12 @@ function checkSlideSwipes(judgeNow) {
           n.headJudged = true;
           n.slideGrade = grade;
           playHoldStartSound();
-          if (typeof HitFX !== 'undefined') HitFX.spawn(sInfo.pt.x, sInfo.pt.y, 'great');
+          // 特效要画在【星星起点判定点】上，不是玩家手指上。
+          // 之前用的是 sInfo.pt（离星星最近的那个指尖/腕点），
+          // 手一偏特效就跑到旁边去了，看起来"打中了但光效不在这里"。
+          if (typeof HitFX !== 'undefined') {
+            HitFX.spawn(startPos.x, startPos.y, grade);
+          }
         }
 
         n.grabbed = true;
