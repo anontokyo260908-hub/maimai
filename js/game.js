@@ -506,6 +506,16 @@ function triggerRadius() {
 
 let handOpenBaseline = {};   // handId → 这只手「张开时」的捏合比基线
 
+// ---- 手势运行时状态 ----
+// 这几个必须在这里声明，不能只靠 startGame() 里赋值：
+//   ① 赋值会给未声明的名字隐式创建全局变量，但【读】会抛 ReferenceError；
+//   ② 校准时还没进 startGame，drawHandIndicators 已经在读它们了 ——
+//      没有声明的话校准界面每帧都会报 "pinchSmooth is not defined"，画面直接卡死。
+let pinchSmooth = {};        // handId → 捏合比的 EMA 平滑值（判定与显示共用）
+let fistState = {};          // handId → 这一帧是否判定为「捏合」
+let fistFrames = {};         // handId → 手势防抖计数 { fist, count }
+let holdTracker = {};        // handId → 正在长按的音符
+
 // ---------------------------------------------------------------------------
 // 挥动识别（星星用）：跟踪手腕相对圆心的角度变化
 // ---------------------------------------------------------------------------
@@ -2763,13 +2773,18 @@ function drawHandIndicators(opts) {
     // ---------- ④ 状态文字 ----------
     const labelY = w.y + 44;
 
-    // 拿到这只手的实时捏合比（用平滑值，和判定一致）
+    // 拿到这只手的实时捏合比（用平滑值，和判定一致；没有平滑值就用原始值）
     const smoothRatio = pinchSmooth[hand.id];
     const curRatio = (smoothRatio === undefined) ? ratio : smoothRatio;
-    const baseline = handOpenBaseline[hand.id] || 1;
 
-    // 判定用状态（和 checkHandHits 完全一致）
-    const isFistNow = !!fistState[hand.id];
+    // 判定用状态（和 checkHandHits 完全一致）。
+    //
+    // 校准时游戏循环没跑，checkHandHits 不会填 fistState ——
+    // 这时回退到「现算」的 isHandPinchingDirect，否则校准器里
+    // 明明捏住了却一直显示「张开」，玩家没法确认识别是否生效。
+    const isFistNow = (fistState[hand.id] === undefined)
+      ? pinching
+      : !!fistState[hand.id];
 
     let stateText;
     let stateColor;
@@ -2903,6 +2918,22 @@ function judgeAnchor(hand) {
  * 计算捏合比：拇指尖(4)↔食指尖(8) 距离 ÷ 手腕(0)↔中指指尖(12) 距离。
  * 手不可用（太小/不可见）时返回 null。
  */
+/**
+ * 清空所有手势运行时状态。
+ *
+ * 开局 / 重开都要清：否则上一局残留的 fistState = true 会让
+ * 「捏合」一直被当成「已经在捏」，isFist && !wasFist 永远不成立，
+ * 表现为重开之后怎么捏都打不中。
+ */
+function resetGestureState() {
+  pinchSmooth = {};
+  fistState = {};
+  fistFrames = {};
+  holdTracker = {};
+  handOpenBaseline = {};
+  handTrack = {};
+  graspReserved = new Set();
+}
 function pinchRatio(hand) {
   const wrist = hand.points[0];
   const thumbTip = hand.points[4];
@@ -3891,10 +3922,7 @@ function startTutorial() {
   if (!video && !cameraPending) warmupCamera();
   if (!recognizer && !recognizerLoading) loadGestureRecognizer();
 
-  fistState = {};
-  holdTracker = {};
-  fistFrames = {};
-  pinchSmooth = {};
+  resetGestureState();
 
   ensureSounds();
 
@@ -3973,13 +4001,7 @@ function startGame() {
   //   若上次结算时某只手仍 fistState=true（捏合中），
   //   重开后 checkHandHits 里 wasFist 仍为 true，
   //   「isFist && !wasFist」永不成立 → graspStart 永不触发 → 判不了。
-  fistState = {};
-  holdTracker = {};
-  fistFrames = {};
-  pinchSmooth = {};
-  handOpenBaseline = {};   // 张开基线（之前漏了）
-  handTrack = {};          // 挥动采样
-  graspReserved = null;    // 本帧已判音符集合
+  resetGestureState();
 
   // 音效在这里懒加载：用户点击属于合法手势，AudioContext 才能正常创建
   ensureSounds();
