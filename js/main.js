@@ -58,7 +58,10 @@ bind('btn-start', 'click', () => {
 });
 
 // 选曲页：返回 / 开始
-bind('btn-songselect-back', 'click', () => hide('songselect'));
+bind('btn-songselect-back', 'click', () => {
+  hide('songselect');
+  show('menu');
+});
 bind('btn-song-start', 'click', () => {
   if (typeof confirmSongSelect === 'function') {
     confirmSongSelect();

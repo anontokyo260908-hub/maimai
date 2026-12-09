@@ -622,27 +622,35 @@ const Tutorial = (function () {
     }
 
     if (kind === 'slide') {
-      // 滑动演示：箭头轨道 + 星星沿弧线滑过去
+      // 滑动演示：和正式游玩完全同一套画法 ——
+      // 星星和提示圈同时出现，圈收到「和星星外沿一样大」的那一刻星星才出发。
       const fromI = BTN_RIGHT;
       const toI = BTN_LEFT;
+
+      const startPt = polarPosition(BTN_RIGHT, judgeRadius);
+      const endPt = polarPosition(BTN_LEFT, judgeRadius);
 
       // ---- 箭头轨道（复用正式游玩的 drawSlideArrows，保证表现一致）----
       drawSlideArrows(fromI, toI, { alpha: 1, weight: 6, count: 5, armLen: 16 });
 
-      // ---- 起点 / 终点双标记（首判点、尾判点）----
-      const startPt = polarPosition(BTN_RIGHT, judgeRadius);
-      const endPt = polarPosition(BTN_LEFT, judgeRadius);
-
-      // 起点：前段亮，表示「从这里接」
-      if (phase < 0.3) {
-        const a = 200 * (1 - phase / 0.3);
+      // ---- 起点提示圈：一边出现一边收缩，收到和星星外沿重合 ----
+      const ringP = constrain(phase / DEMO_HIT_AT, 0, 1);
+      if (phase < DEMO_HIT_AT) {
+        const ringDia = lerp(96, 52, ringP);
         noFill();
-        stroke(color(0, 212, 255, a));
-        strokeWeight(3);
-        circle(startPt.x, startPt.y, 40);
+        stroke(color(255, 213, 74, 140 + 115 * ringP));
+        strokeWeight(2.5 + 2.5 * ringP);
+        circle(startPt.x, startPt.y, ringDia);
+
+        if (ringP > 0.82) {
+          const urg = constrain((ringP - 0.82) / 0.18, 0, 1);
+          stroke(color(255, 255, 255, 190 * urg));
+          strokeWeight(2);
+          circle(startPt.x, startPt.y, ringDia + 10 + 8 * urg);
+        }
       }
 
-      // 终点：后段亮，表示「要到这里」
+      // ---- 终点：后段亮起来，表示「要滑到这里」----
       if (phase > 0.45) {
         const pulse = 0.5 + 0.5 * sin(elapsed / 90);
         noFill();
@@ -651,34 +659,20 @@ const Tutorial = (function () {
         circle(endPt.x, endPt.y, 44 + 12 * pulse);
       }
 
-      // ---- 星星沿弧线移动 ----
-      // 0~70% 从起点滑到终点，之后停在终点淡出
-      const moveP = constrain(phase / DEMO_HIT_AT, 0, 1);
+      // ---- 星星：先在起点等着，圈重合之后才沿弧线滑到终点 ----
+      const moveP = constrain((phase - DEMO_HIT_AT) / (1 - DEMO_HIT_AT), 0, 1);
       const idx = fromI + (toI - fromI) * moveP;
       const a2 = idx * TWO_PI / 8 - PI / 2 + ROTATION_OFFSET;
       const sx = baseX + cos(a2) * judgeRadius;
       const sy = baseY + sin(a2) * judgeRadius;
 
-      // 星星自转
+      // 星星自转；抵达终点后淡出，循环回起点时不会硬跳
       const rot = (elapsed / 620) % TWO_PI;
-      // 滑到终点后淡出
-      const starAlpha = phase > DEMO_HIT_AT
-        ? constrain(1 - (phase - DEMO_HIT_AT) / 0.2, 0, 1)
+      const starAlpha = phase > 0.94
+        ? constrain(1 - (phase - 0.94) / 0.06, 0, 1)
         : 1;
 
       drawStar(sx, sy, 26, 11, { rot, alpha: starAlpha });
-
-      // 在起点放一个「起手提示」圆环，告诉玩家从这里开始
-      if (phase < 0.2) {
-        const t0 = phase / 0.2;
-        const a0 = fromI * TWO_PI / 8 - PI / 2 + ROTATION_OFFSET;
-        const x0 = baseX + cos(a0) * judgeRadius;
-        const y0 = baseY + sin(a0) * judgeRadius;
-        noFill();
-        stroke(color(255, 213, 74, 200 * (1 - t0)));
-        strokeWeight(3);
-        circle(x0, y0, 40 + 50 * t0);
-      }
 
       maybeDemoHit(phase, sx, sy);
       pop();

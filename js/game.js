@@ -523,6 +523,13 @@ const SLIDE_GRACE_MS = 800;
 // 星星：手指要滑到终点多近才算完成（比接住的 0.22 稍宽）
 const SLIDE_END_RATIO = 0.28;
 
+// ---- 星星本体 / 起点提示圈的尺寸 ----
+// 提示圈和星星同时出现，圈一路收缩；收到「和星星外沿一样大」的那一帧
+// 就是 hitTime —— 该接住的时机。收到重合之后，星星才出发。
+const SLIDE_STAR_R = 26;                    // 星星外接半径（drawStar 的 outerR）
+const SLIDE_STAR_DIA = SLIDE_STAR_R * 2;    // 星星外沿直径 52 = 提示圈的终点
+const SLIDE_RING_START_DIA = 96;            // 提示圈一开始的直径
+
 let handTrack = {}; // handId → { samples: [{ angle, radius, t }] }
 
 /**
@@ -1968,41 +1975,6 @@ function drawHoldNote(n, now) {
 }
 
 /**
- * slide 音符：判定圈上的箭头轨道 + 星星本体。
- * 箭头从 fromAngle 指向 toAngle，指示滑动方向。
- */
-/**
- * slide 音符绘制 —— 首判 / 尾判 两段都有明确的视觉标记。
- *
- * 画面元素：
- *   · 箭头轨道（整条路径）
- *   · 起点圆环：首判点，星星还没出发时高亮，接住后变成「已接」的暗色
- *   · 终点圆环：尾判点，星星快到时高亮闪烁，提示「要到这里」
- *   · 星星本体：沿弧线从起点滑向终点
- *   · 滑动中的拖尾：让「正在跟手」看得很清楚
- */
-/**
- * 星星的绘制位置，带「从屏幕外飞入」效果。
- *
- * 原版 maimai 的星星不是凭空出现在起点，
- * 而是从屏幕外朝起点飞过来，到了起点才开始沿箭头滑动。
- *
- * @param {object} n 音符
- * @param {number} now 谱面时间
- * @param {number} travel 该音符飞行时长（ms）
- * @param {number} flyInRatio 前多少比例的时间用于飞入
- */
-/**
- * 星星的绘制位置。
- *
- * 不再做「从屏幕外飞入」——原版 maimai 的星星是在起点出现的，
- * 用「判定圈收缩」来表示「什么时候该接」，比飞入更准确也更清楚。
- */
-function notePositionForDraw(n, now, travel, flyInRatio) {
-  return notePosition(n, now);
-}
-
-/**
  * 在「起点 → 终点」这一段取位置（slideP 0~1）。
  * 直线星星走弦，弧线星星沿判定圈。
  */
@@ -2027,11 +1999,14 @@ function notePositionAt(n, startPos, slideP) {
   return polarPosition(idx, judgeRadius);
 }
 
+const IDLE_STAR_SPIN = 0.012;   // 星星静止等待时的基础自转（弧度/帧）
+
 /**
  * 星星旋转速度：跟随它的移动速度。
  *
  * 每个音符记住上一帧位置，算出位移，再换算成角速度。
- * 移动快（飞入、滑行）→ 转得快；停着 → 几乎不转。
+ * 移动快（滑行）→ 转得快；停在起点等提示圈收缩时也有一个基础转速，
+ * 不会变成一张死图。
  */
 function updateStarSpin(n, posNow, now) {
   const dt = Math.max(1, now - (n._lastSpinT === undefined ? now - 16 : n._lastSpinT));
@@ -2039,8 +2014,9 @@ function updateStarSpin(n, posNow, now) {
 
   if (n._lastSpinPos) {
     const moved = Math.hypot(posNow.x - n._lastSpinPos.x, posNow.y - n._lastSpinPos.y);
-    // 位移 → 角速度：每移动 1px 转 0.006 弧度，再按帧时长归一化到 16ms
-    const target = (moved / dt) * 16 * 0.006;
+    // 位移 → 角速度：每移动 1px 转 0.006 弧度，再按帧时长归一化到 16ms。
+    // 停在起点等提示圈收缩时也给一个基础转速，否则星星看起来是张静态图。
+    const target = Math.max(IDLE_STAR_SPIN, (moved / dt) * 16 * 0.006);
     // 平滑一下，避免抖动
     n._rotSpeed = (n._rotSpeed === undefined ? target : n._rotSpeed * 0.7 + target * 0.3);
   } else {
@@ -2053,6 +2029,17 @@ function updateStarSpin(n, posNow, now) {
   return n._rot;
 }
 
+/**
+ * slide 音符绘制 —— 首判 / 尾判 两段都有明确的视觉标记。
+ *
+ * 画面元素：
+ *   · 箭头轨道（整条路径）
+ *   · 起点提示圈：和星星同时出现，一路收缩；收到和星星外沿重合时
+ *     正好是 hitTime（该接住的时机），从那一刻起星星才出发
+ *   · 终点圆环：尾判点，星星快到时高亮闪烁，提示「要到这里」
+ *   · 星星本体：停在起点等提示圈收完，然后沿谱面轨迹滑向终点
+ *   · 滑动中的拖尾：让「正在跟手」看得很清楚
+ */
 function drawSlideNote(n, now) {
   const from = n.fromAngle ?? n.angle;
   const to = n.toAngle ?? n.angle;
@@ -2064,49 +2051,48 @@ function drawSlideNote(n, now) {
   const startPos = polarPosition(from, judgeRadius);
   const endPos = polarPosition(to, judgeRadius);
 
-  const p = noteProgress(n, now);
-
   push();
+  // ---- 两个进度 ----
+  //   headP ：星星出现 → 压到判定点。提示圈在这段时间里从大收到和星星一样大。
+  //   slideP：星星从起点滑到终点。从 hitTime（圈和星星外沿重合的那一刻）才开始走，
+  //           走到 tailTime 正好抵达终点 —— 整段仍然严格跟着谱面/音乐的时间轴。
+  const headP = constrain(noteProgress(n, now), 0, 1);
+  const slideSpan = Math.max(1, (n.tailTime || n.hitTime) - n.hitTime);
+  const slideP = constrain((now - n.hitTime) / slideSpan, 0, 1);
 
-  // ---------- 起点：黄色判定圈收缩 ----------
+  // ---------- 起点：黄色提示圈收缩 ----------
   //
-  // 星星一出现，起点就画一个【大黄色圈】，随时间收缩。
-  // 收缩到和星星本体一样大的那一刻 = 该接的时机（= hitTime）。
-  //
-  // 这和音乐、谱面是对齐的：
-  //   p = 0 → 圈最大（星星刚出现）
-  //   p = 1 → 圈收到最小（正好 hitTime）
-  if (!n.headJudged) {
-    // 收缩：从 3.2 倍星星大小收到 1.0 倍
-    const shrinkP = constrain(p, 0, 1);
-    const ringDia = lerp(96, 46, shrinkP);
+  // 圈和星星同时出现。圈一路收缩，收到「和星星外沿一样大」时正好是 hitTime，
+  // 也就是该接的时机；从这一帧起星星才开始滑。
+  if (!n.headJudged && headP < 1) {
+    const ringDia = lerp(SLIDE_RING_START_DIA, SLIDE_STAR_DIA, headP);
 
     // 越接近判定越亮、越粗
-    const closeness = constrain(shrinkP, 0, 1);
     noFill();
-    stroke(color(255, 213, 74, 140 + 115 * closeness));
-    strokeWeight(2.5 + 2.5 * closeness);
+    stroke(color(255, 213, 74, 140 + 115 * headP));
+    strokeWeight(2.5 + 2.5 * headP);
     circle(startPos.x, startPos.y, ringDia);
 
-    // 收缩到临界时再加一圈白闪，强调「就是现在」
-    if (p > 0.82) {
-      const urg = constrain((p - 0.82) / 0.18, 0, 1);
+    // 快重合时再加一圈白闪，强调「就是现在」
+    if (headP > 0.82) {
+      const urg = constrain((headP - 0.82) / 0.18, 0, 1);
       stroke(color(255, 255, 255, 190 * urg));
       strokeWeight(2);
       circle(startPos.x, startPos.y, ringDia + 10 + 8 * urg);
     }
   } else {
-    // 已接住：留一圈很淡的痕迹，表示这段完成
+    // 已经重合过（接住了，或者那一刻已经过去）：只留一圈和星星同大的痕，
+    // 起点不再抢眼 —— 注意力应该跟着星星走。
     noFill();
     stroke(color(255, 213, 74, 55));
     strokeWeight(1.5);
-    circle(startPos.x, startPos.y, 46);
+    circle(startPos.x, startPos.y, SLIDE_STAR_DIA);
   }
 
   // ---------- 终点圆环（尾判点）----------
   if (!n.tailJudged) {
     // 被接住后终点要更醒目：这是玩家要拖过去的目标
-    const nearEnd = p > 0.65 || n.grabbed;
+    const nearEnd = slideP > 0.7 || n.grabbed;
     if (nearEnd) {
       // 快到了：金色闪烁
       const pulse = 0.5 + 0.5 * sin(millis() / 90);
@@ -2129,33 +2115,31 @@ function drawSlideNote(n, now) {
   // 之前接住后会画到 grabX/grabY（手指位置），等于屏幕上多了一个
   // 跟着手动的星星，和谱面那个重影 —— 玩家看到两个星星很困惑。
   // 现在星星只做谱面展示，「跟着手」由粉色识别点表示。
-  const travel = noteTravel(n);
-  const FLY_IN = 1.0;           // 飞入占整个「出现→起点」区间
-  const pos = notePositionForDraw(n, now, travel, FLY_IN);
+  //
+  // 圈还没收到重合（slideP = 0）时，星星就静静停在起点，
+  // 于是「出现 → 等待 → 出发」都发生在同一颗星星上，不会和提示圈各动各的。
+  const starPos = slideP <= 0 ? startPos : notePositionAt(n, startPos, slideP);
 
   // ---- 旋转速度跟随移动速度 ----
   // updateStarSpin 会算「这一帧移动了多远」再换算成角速度：
-  // 飞入和滑行时转得快，停着时几乎不转。
-  const rot = updateStarSpin(n, pos, now);
+  // 等待时慢慢转，滑行时转得快。
+  const rot = updateStarSpin(n, starPos, now);
+
   // ---------- 接住状态：只在星星本体上加一圈高亮 ----------
-  //
-  // 星星本身永远在谱面轨迹上（不跟手），所以这里不能画「牵引线」。
-  // 只加一圈光晕表示「这颗星星已被接住，正在拖」。
   if (n.grabbed) {
     const pulse = 0.5 + 0.5 * sin(millis() / 80);
     noFill();
     stroke(color(0, 212, 255, 150 + 70 * pulse));
     strokeWeight(3);
-    circle(pos.x, pos.y, 58 + 8 * pulse);
+    circle(starPos.x, starPos.y, 58 + 8 * pulse);
   }
 
   // ---------- 拖尾：沿【实际轨迹】画，直线星星也正确 ----------
-  if (!n.judged && p > 0.05) {
+  if (!n.judged && slideP > 0.02) {
     const trailSegs = 6;
-    const gw = (tt) => notePosition(n, now - (p - tt) * noteTravel(n));
     for (let k = 1; k <= trailSegs; k++) {
-      const tp = constrain(p - k * 0.045, 0, 1);
-      const tpos = gw(tp);
+      const tp = constrain(slideP - k * 0.045, 0, 1);
+      const tpos = notePositionAt(n, startPos, tp);
       const a = 110 * (1 - k / (trailSegs + 1));
       noStroke();
       fill(color(255, 213, 74, a));
@@ -2163,14 +2147,11 @@ function drawSlideNote(n, now) {
     }
   }
 
-  drawStar(pos.x, pos.y, 26, 11, { rot });
+  drawStar(starPos.x, starPos.y, SLIDE_STAR_R, 11, { rot });
 
   pop();
 }
 
-/**
- * 在 (cx, cy) 处画一个圆角大五角星。
- */
 /**
  * 画一个 maimai 风格的星星。
  *
