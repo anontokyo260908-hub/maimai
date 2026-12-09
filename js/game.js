@@ -674,12 +674,26 @@ const SWIPE_MIN_RADIUS = 0.4;     // 手必须在这个半径比例以外才是�
 const SLIDE_FINGER_RATIO = 0.22;
 
 // 星星滑到终点之后，还允许这么久之内指到（给玩家反应余量）
-const SLIDE_GRACE_MS = 800;
+// 星星滑到终点之后，还允许这么久之内指到（给玩家一点反应余量）。
+//
+// 原来是 800ms，但星星在屏幕上「多留」的这段时间会直接压到下一颗星星头上：
+// 谱面里很多星星只隔 1752ms 就来了，加上 800 的尾巴就会重叠。
+// 220ms 足够覆盖手滑过去的一点误差，又几乎不会和下一颗撞上。
+const SLIDE_GRACE_MS = 220;
 
 // 星星滑动的时长下限（毫秒）。
 // 谱面里最细的星星是 1/8 拍（137BPM 下约 55ms），人手根本来不及完成滑动，
 // 尾判必然全 MISS。给一个下限保证可玩；正常的星星都是 1/2 拍以上，不受影响。
 const SLIDE_MIN_SPAN_MS = 160;
+
+// 星星「提前多久出现」（毫秒，流速 5 时）。
+//
+// 星星不像 tap 那样从画面外飞进来 —— 它一开始就停在起点等提示圈收缩，
+// 所以这个值只决定「玩家能提前多久看到下一颗星星要来」，
+// 不能太大，否则会跟前一颗还在滑的星星挤在一起。
+//
+// 800ms ≈ 1.8 拍（137BPM），看得清又不打架。
+const SLIDE_APPEAR_MS = 620;
 
 // 星星：手指要滑到终点多近才算完成（比接住的 0.22 稍宽）
 const SLIDE_END_RATIO = 0.28;
@@ -1515,6 +1529,20 @@ function noteTravel(n) {
   return noteTravelTime();
 }
 
+/**
+ * 每个音符「提前多久上场」。
+ *
+ * tap / hold 要从画面外飞进来，用 noteTravelTime()（2000ms）；
+ * 星星不走那段飞行（它直接停在起点），所以用 starAppearTime()（800ms）。
+ *
+ * 之前 updateNotes 一律按 noteTravel 生成，星星会提前 2000ms 就进了 notes 数组，
+ * 而 drawSlideNote 那边又按 noteProgress（也是 2000ms）算 headP ——
+ * 两套时间互相牵制，星星在屏幕上多挂了整整 2 秒，和下一颗叠在一起。
+ */
+function spawnLead(n) {
+  return n.type === 'slide' ? starAppearTime() : noteTravel(n);
+}
+
 /** 音符当前进度：0 = 刚出现，1 = 到达判定圈 */
 function noteProgress(n, now) {
   return (now - (n.hitTime - noteTravel(n))) / noteTravel(n);
@@ -1848,7 +1876,7 @@ function polarPosition(angleIndex, radius) {
 function updateNotes(now) {
   // 生成：飞行时间之外的音符先不上场
   while (spawnCursor < chartNotes.length &&
-         chartNotes[spawnCursor].hitTime - noteTravel(chartNotes[spawnCursor]) <= now) {
+         chartNotes[spawnCursor].hitTime - spawnLead(chartNotes[spawnCursor]) <= now) {
     notes.push(chartNotes[spawnCursor]);
     spawnCursor++;
   }
@@ -2332,7 +2360,10 @@ function drawSlideNote(n, now) {
   //   headP ：星星出现 → 压到判定点。提示圈在这段时间里从大收到和星星一样大。
   //   slideP：星星从起点滑到终点。从 hitTime（圈和星星外沿重合的那一刻）才开始走，
   //           走到 tailTime 正好抵达终点 —— 整段仍然严格跟着谱面/音乐的时间轴。
-  const headP = constrain(noteProgress(n, now), 0, 1);
+  // headP 用 starAppearTime() 而不是 noteProgress()：
+  // noteProgress 按 2000ms 的飞行时间算，星星会在 headP 走完之前一直「挂」在场上，
+  // 和它自己 800ms 的出现提前量对不上，结果就是屏幕上同时有两颗星星。
+  const headP = constrain((now - (n.hitTime - starAppearTime())) / starAppearTime(), 0, 1);
   const slideSpan = Math.max(1, (n.tailTime || n.hitTime) - n.hitTime);
   const slideP = constrain((now - n.hitTime) / slideSpan, 0, 1);
 
@@ -3507,14 +3538,24 @@ function checkSlideSwipes(judgeNow) {
 }
 
 /**
- * 星星「提前多久出现」。
+ * 星星「提前多久出现」—— 这是星星重叠的根源，必须按需计算。
  *
- * 之前用 starTravelTime()（1500ms，比 tap 的 2000ms 短），
- * 所以星星比 tap 出来得晚，玩家来不及反应。
- * 现在统一用 noteTravelTime()，和 tap/hold 同时出现。
+ * 之前直接复用 noteTravelTime()（2000ms），那是 tap/hold 从画面外
+ * 飞到判定圈的时长。但星星【不需要飞】—— 它一开始就停在起点上，
+ * 在 hitTime 之前 slideP 恒为 0，画面上就是一颗静静不动的星星。
+ *
+ * 结果：每颗星星白占屏幕 2 秒，而谱面里相邻星星只隔 1752ms，
+ * 必然重叠 —— 屏幕上同时挂着两颗星星，分不清该滑哪颗。
+ *
+ * 现在换成「够用就好」：
+ *   出现 → 提示圈收缩到和星星重合（正好是 hitTime）
+ * 只需要一个能让玩家看清「这里要来一颗」的提前量。
+ * 800ms 大约 1.8 拍（137BPM），眼睛能捕捉到，又远小于星星间隔。
+ *
+ * 再乘上流速系数：调快流速时整体节奏变快，提前量同步缩短才协调。
  */
 function starAppearTime() {
-  return noteTravelTime();
+  return SLIDE_APPEAR_MS * travelBaseBySpeed(settings.speed);
 }
 
 /**
