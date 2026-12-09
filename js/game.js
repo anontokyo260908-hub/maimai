@@ -418,6 +418,8 @@ let recognizerLoading = false;   // 防重入：模型加载中就不要重复�
 let recognizerFailed = false;    // 加载失败过，避免反复重试拖慢页面
 let recognizerStartedAt = 0;     // 开始加载的时刻（用于首页进度提示）
 let recognizerDoneAt = 0;        // 加载完成（成功或失败）的时刻
+let recognizerProgress = 0;      // 模型下载百分比 0~100（首页进度条用）
+let recognizerPhase = 'runtime'; // 'runtime' 下载运行时 / 'model' 下载模型
 
 // ---------------------------------------------------------------------------
 // 运行环境提示条
@@ -455,8 +457,8 @@ function checkRuntimeEnv() {
  *      必失败一次，白白多花好几秒才回落 —— 而 CPU 本来就够快。
  *   ③ 模型：本地 .task 优先（同源，0 额外延迟）
  *
- * 全程用 recognizerStartedAt / recognizerDoneAt 记录时间，
- * 首页的状态条据此显示「加载中 2.3s」这样的真实进度。
+ * 全程用 recognizerProgress 记录真实下载百分比，
+ * 首页的状态条据此显示「手势 45%」这样的进度。
  */
 async function loadGestureRecognizer() {
   if (recognizer) return;
@@ -466,6 +468,8 @@ async function loadGestureRecognizer() {
   recognizerLoading = true;
   recognizerStartedAt = millis();
   recognizerDoneAt = 0;
+  recognizerProgress = 0;
+  recognizerPhase = 'runtime';
   console.log('[手势] 开始加载手势模型…');
 
   try {
@@ -479,16 +483,28 @@ async function loadGestureRecognizer() {
         console.warn('[手势] 运行时加载失败：', base, e);
         continue;
       }
+
+      recognizerPhase = 'model';
       for (const model of modelUrls()) {
+        // ---- 先把模型下载下来，带真实进度 ----
+        //
+        // 为什么不用 createFromOptions 直接传 URL：
+        //   那样内部用 fetch 但不暴露 onprogress，首页只能显示「…」，
+        //   玩家不知道是卡住了还是在动。这里自己下成 Blob，
+        //   再用 objectURL 交给它，进度条就是真的。
+        const modelUrl = await fetchModelWithProgress(model);
+        if (!modelUrl) continue;
+
         // CPU 优先：GPU delegate 在没有可用 GPU 时必失败，且失败很慢
         for (const delegate of ["CPU", "GPU"]) {
           try {
             recognizer = await vision.GestureRecognizer.createFromOptions(fileset, {
-              baseOptions: { modelAssetPath: model, delegate },
+              baseOptions: { modelAssetPath: modelUrl, delegate },
               runningMode: "VIDEO",
               numHands: 2,
             });
             const cost = ((millis() - recognizerStartedAt) / 1000).toFixed(1);
+            recognizerProgress = 100;
             console.log('[手势] 模型加载成功：', model, 'delegate=', delegate, `（${cost}s）`);
             return;
           } catch (e) {
@@ -505,16 +521,63 @@ async function loadGestureRecognizer() {
   }
 }
 
-/** 手势加载进度：给首页状态条用。{ state, ms } */
+/**
+ * 下载模型文件并上报真实进度。
+ *
+ * 返回一个 objectURL（成功）或 null（失败）。
+ * 拿不到 Content-Length 时（chunked / 被代理剥掉头），
+ * 退化成「按已下载字节估算」的假进度，至少让进度条在动。
+ */
+async function fetchModelWithProgress(url) {
+  try {
+    const res = await fetch(url, { cache: 'force-cache' });
+    if (!res.ok) {
+      console.warn('[手势] 模型下载失败：', url, res.status);
+      return null;
+    }
+
+    const total = Number(res.headers.get('Content-Length')) || 0;
+
+    // 读不到 Content-Length：直接整包拿，进度条按阶段跳
+    if (!total || !res.body) {
+      const blob = await res.blob();
+      recognizerProgress = 100;
+      return URL.createObjectURL(blob);
+    }
+
+    const reader = res.body.getReader();
+    const chunks = [];
+    let received = 0;
+
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      received += value.length;
+      // 留 2% 给后面的初始化和建 recognizer
+      recognizerProgress = Math.min(97, Math.round(received / total * 97));
+    }
+
+    const blob = new Blob(chunks, { type: 'application/octet-stream' });
+    console.log('[手势] 模型下载完成：',
+      (received / 1048576).toFixed(1) + ' MB');
+    return URL.createObjectURL(blob);
+  } catch (e) {
+    console.warn('[手势] 模型下载异常：', url, e);
+    return null;
+  }
+}
+
+/** 手势加载进度：给首页状态条用。{ state, pct, ms } */
 function gestureLoadState() {
-  if (recognizer) {
-    return { state: 'ok', ms: recognizerDoneAt ? recognizerDoneAt - recognizerStartedAt : 0 };
-  }
-  if (recognizerLoading) {
-    return { state: 'loading', ms: millis() - recognizerStartedAt };
-  }
-  if (recognizerFailed) return { state: 'fail', ms: 0 };
-  return { state: 'idle', ms: 0 };
+  const ms = recognizerDoneAt
+    ? recognizerDoneAt - recognizerStartedAt
+    : (recognizerStartedAt ? millis() - recognizerStartedAt : 0);
+
+  if (recognizer) return { state: 'ok', pct: 100, ms };
+  if (recognizerLoading) return { state: 'loading', pct: recognizerProgress, ms };
+  if (recognizerFailed) return { state: 'fail', pct: 0, ms };
+  return { state: 'idle', pct: 0, ms: 0 };
 }
 
 /**

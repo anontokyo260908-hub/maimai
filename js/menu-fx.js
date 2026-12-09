@@ -405,16 +405,17 @@ const MenuFX = (function () {
     const chartOk = safe(() => typeof chartNotes !== 'undefined' && chartNotes.length > 0, false);
     const camOk = safe(() => cameraReady === true, false);
 
-    // 手势这一项要区分「加载中 / 已就绪 / 失败」，并显示真实耗时。
-    // 模型有 8MB，玩家会盯着这里看，得让他知道还在动。
+    // 手势这一项要区分「加载中 / 已就绪 / 失败」。
+    // 模型有 8MB，玩家会盯着这里看，所以加载中直接显示百分比。
     const g = safe(() => (typeof gestureLoadState === 'function'
-      ? gestureLoadState() : { state: 'idle', ms: 0 }), { state: 'idle', ms: 0 });
+      ? gestureLoadState() : { state: 'idle', pct: 0, ms: 0 }),
+      { state: 'idle', pct: 0, ms: 0 });
 
     return [
       { k: '音乐', ok: songOk },
       { k: '谱面', ok: chartOk },
       { k: '摄像头', ok: camOk },
-      { k: '手势', ok: g.state === 'ok', state: g.state, ms: g.ms },
+      { k: '手势', ok: g.state === 'ok', state: g.state, pct: g.pct, ms: g.ms },
     ];
   }
 
@@ -426,13 +427,13 @@ const MenuFX = (function () {
     const allOk = items.every(function (it) { return it.ok; });
 
     let html = items.map(function (it) {
-      // 手势加载中时把已耗时显示出来，玩家才知道还在动
+      // 加载中显示百分比；失败时说清楚"不能用但能玩"，不要只甩一个红字
       let extra = '';
       if (!it.ok) {
         if (it.state === 'loading') {
-          extra = ' ' + (it.ms / 1000).toFixed(1) + 's';
+          extra = ' ' + (it.pct || 0) + '%';
         } else if (it.state === 'fail') {
-          extra = ' 失败';
+          extra = ' 不可用';
         } else {
           extra = ' …';
         }
@@ -443,13 +444,22 @@ const MenuFX = (function () {
       '</span>';
     }).join('');
 
-    html += '<span class="ms-hint">' + (
-      allOk ? '把手掌移到按钮上停留，即可用手势操作'
-            : '正在加载，完成后可用手势操作'
-    ) + '</span>';
+    // 底部提示按状态分别说，失败时给玩家一条退路
+    const gest = items[items.length - 1];
+    let hint;
+    if (allOk) {
+      hint = '把手掌移到按钮上停留，即可用手势操作';
+    } else if (gest.state === 'fail') {
+      hint = '手势模型加载失败，可用鼠标操作；刷新页面可重试';
+    } else {
+      hint = '正在加载手势模型，完成后即可用手势操作';
+    }
+
+    html += '<span class="ms-hint">' + hint + '</span>';
 
     box.innerHTML = html;
     box.classList.toggle('ready', allOk);
+    box.classList.toggle('gesture-fail', gest.state === 'fail');
   }
 
   // -------------------------------------------------------------------------
