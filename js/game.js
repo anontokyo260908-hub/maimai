@@ -2630,58 +2630,33 @@ function drawHandIndicators(opts) {
       return d8 > d12 * 1.15 && d8 > d4 * 1.15;
     })();
 
-    if (slideHover && slideHover.state === 'grabbed') {
-      stateText = '滑动中';
-      stateColor = color(255, 213, 74);
-    } else if (slideHover && slideHover.state === 'ready') {
-      stateText = '可接星';
-      stateColor = color(255, 213, 74);
-    } else if (isPointing) {
-      // 手指状态：粉色，和捏合的金色区分开
+    // ---- 只保留三种状态：张开 / 捏合 / 手指 ----
+    //
+    // 不再区分「捏得浅」「快捏到」「可接星」「滑动中」这些细分档 ——
+    // 玩家反馈太复杂，看不出重点。三种状态一目了然：
+    //   手指（粉）→ 伸出食指，可以接星星
+    //   捏合（金）→ 达到判定标准
+    //   张开（青）→ 其它
+    if (isPointing) {
       stateText = '手指';
       stateColor = color(255, 130, 200);
     } else if (isFistNow) {
       stateText = '捏合';
       stateColor = color(255, 213, 74);
-    } else if (curRatio !== null && curRatio !== undefined) {
-      // 两档，让玩家随时知道「离判定还差多少」：
-      //   closedRatio = 当前比例 / 张开基线
-      //   <0.85 → 捏得浅（还可以再收一点）
-      //   >=0.85 → 张开
-      const closedRatio = baseline > 0.15 ? curRatio / baseline : 1;
-      if (closedRatio < 0.85) {
-        stateText = '捏得浅';
-        stateColor = color(255, 170, 90);
-      } else {
-        stateText = '张开';
-        stateColor = color(0, 212, 255);
-      }
     } else {
       stateText = '张开';
       stateColor = color(0, 212, 255);
     }
 
-    // ---- 模型给出的手势名（MediaPipe 分类结果）----
-    // 除了捏合比，模型本身还会输出 Closed_Fist / Open_Palm / Pointing_Up 等分类。
-    // 之前只采集没用，这里把它作为附加信息显示出来，
-    // 让玩家能确认「模型到底认成了什么手势」。
-    const GESTURE_LABEL = {
-      'Closed_Fist': '握拳',
-      'Open_Palm': '掌心',
-      'Pointing_Up': '指上',
-      'Thumb_Up': '拇指↑',
-      'Thumb_Down': '拇指↓',
-      'Victory': 'V',
-      'ILoveYou': '🤟',
-      'None': '',
-    };
-    const gname = GESTURE_LABEL[hand.gesture] || '';
-
-    // 文字底衬
+    // 星星相关提示（不占状态位，作为附加信息）
+    const slideHint = (slideHover && slideHover.state === 'grabbed') ? ' 拖星'
+                    : (slideHover && slideHover.state === 'ready') ? ' 可接'
+                    : '';
+    // 文字：状态 + 比例 + （可选）星星提示
     const baseText = (curRatio === null || curRatio === undefined)
       ? stateText
       : stateText + ' ' + curRatio.toFixed(2);
-    const label = gname && stateText === '张开' ? baseText + ' ' + gname : baseText;
+    const label = baseText + slideHint;
     const tw = Math.max(88, label.length * 11 + 24);
     noStroke();
     fill(10, 12, 22, 180);

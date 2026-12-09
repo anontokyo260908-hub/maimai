@@ -45,6 +45,7 @@ const Background = (function () {
   // 否则光波痕迹会永久留在底图上（bgCanvas 只在揭示时才更新）。
   let waveCanvas = null;
   let bgStepDone = 0;                // 已经揭示到第几档
+  let bgNeedWaveRedraw = false;      // 分界线的波浪需要重绘（每帧动）
   let bgWaveStart = -1;              // 当前光波开始时间（0 = 没有进行中）
   let bgWaveFromStep = 0;            // 光波从哪一档开始
   let bgWaveToStep = 0;              // 光波到哪一档结束
@@ -357,7 +358,11 @@ const Background = (function () {
     // 已经画过这一档（或更高）→ 不重复画。
     // 注意：如果 targetStep 已经等于 BG_STEPS（满档），bgCanvas 里就是满的，
     // 直接返回是对的，不能清空。
-    if (targetStep <= bgStepDone) return;
+    if (targetStep <= bgStepDone) {
+      // 已经画过这一档，但波浪要动 → 标记需要重绘波浪（不重复拷贝整块）
+      bgNeedWaveRedraw = true;
+      return;
+    }
 
     // 起一个光波（视觉特效，画在独立层上）
     bgWaveFromStep = bgStepDone;
@@ -368,17 +373,40 @@ const Background = (function () {
     // 揭示高度：已完成的档位占总档数的比例，从底部往上算
     const revealRatio = Math.min(1, targetStep / BG_STEPS);
     const revealH = bgH * revealRatio;
-    const topY = bgH - revealH;
 
     if (revealH <= 0) return;
 
-    // 直接从彩版拷贝「底部 revealH 高」的那一整条到合成层
+    // ---- 用【波浪分界线】代替直边 ----
+    //
+    // 直边看起来太生硬，改成沿 x 方向起伏的曲线：
+    //   y(x) = 分界线基准 + 振幅 * sin(x * 频率 + 相位)
+    // 这样每次升档，彩色/灰色的交界是一条会动的波浪线。
     const ctx = bgCanvas.getContext('2d');
-    ctx.drawImage(
-      bgColor,
-      0, topY, bgW, revealH,      // 源：底部区域
-      0, topY, bgW, revealH       // 目标：同一位置
-    );
+    const baseY = bgH - revealH;        // 分界线的基准高度（画面顶部往下算）
+
+    // 波浪参数：振幅随高度变化，避免贴边时露出空白
+    const amp = Math.min(18, revealH * 0.35);
+    const waves = 2.2;                  // 一条水平线上起伏几次
+    const phase = (typeof millis === 'function' ? millis() : Date.now()) / 1400;
+
+    ctx.save();
+    // 只在分界线以下（彩色区域）绘制，用裁剪保证边缘是波浪形
+    ctx.beginPath();
+    ctx.moveTo(0, bgH);
+    const steps = 48;
+    for (let i = 0; i <= steps; i++) {
+      const x = (bgW * i) / steps;
+      const y = baseY + Math.sin((i / steps) * Math.PI * 2 * waves + phase) * amp;
+      ctx.lineTo(x, y);
+    }
+    ctx.lineTo(bgW, bgH);
+    ctx.closePath();
+    ctx.clip();
+
+    // 在裁剪区内铺满彩版（比整条更大一点，保证波浪起伏内都有颜色）
+    ctx.drawImage(bgColor, 0, baseY - amp, bgW, bgH - baseY + amp * 2,
+                  0, baseY - amp, bgW, bgH - baseY + amp * 2);
+    ctx.restore();
   }
 
   /**
@@ -387,47 +415,113 @@ const Background = (function () {
    * 由 game.js 每帧调用（传当前 millis()）。没有进行中的波就什么都不画。
    * 这不是 p5 的函数，用原生 canvas 画，避免依赖 p5 上下文。
    */
+  /**
+   * 背景动态层：波浪分界线 + 升档光波。
+   *
+   * 由 game.js 每帧调用。
+   *   · 波浪分界线：彩色区域的上边缘，一直在缓慢起伏
+   *   · 升档光波：每涨 5% 时从下往上扫一次（700ms）
+   */
   function drawWave(w, h) {
-    // 没有进行中的光波 → 什么都不画
-    if (bgWaveStart < 0) return;
+    if (!bgCanvas || !bgColor || !bgH) return;
+    if (bgStepDone <= 0) return;   // 还没点亮任何区域
+
     if (!waveCanvas || waveCanvas.width !== w || waveCanvas.height !== h) {
       waveCanvas = makeCanvas(w, h);
     }
 
     const nowMs = (typeof millis === 'function') ? millis() : Date.now();
-    const tt = (nowMs - bgWaveStart) / BG_WAVE_MS;
-    if (tt >= 1) { bgWaveStart = -1; return; }
-
     const ctx = waveCanvas.getContext('2d');
-    // 每帧清空，避免累积
     ctx.clearRect(0, 0, w, h);
 
-    // 波的前沿：从底部 100% 走到顶部 0%
-    const frontY = h * (1 - tt);
-    const bandH = h * 0.22;
+    // ---- ① 波浪分界线 ----
+    //
+    // 用「多段正弦叠加」做出不规则的柔和起伏，而不是规整的正弦波。
+    // 基准位置随进度走，波形缓慢流动。
+    const revealRatio = Math.min(1, bgStepDone / BG_STEPS);
+    const baseY = h * (1 - revealRatio);
+    const tSec = nowMs / 1000;
 
-    // 亮度调低：整体透明度砍到原来的 40%
-    const a = 0.20 * (1 - tt * 0.5);
-    const grad = ctx.createLinearGradient(0, frontY - bandH, 0, frontY + bandH * 0.2);
-    grad.addColorStop(0, 'rgba(120, 220, 255, 0)');
-    grad.addColorStop(0.55, `rgba(150, 235, 255, ${a})`);
-    grad.addColorStop(0.8, `rgba(255, 255, 255, ${a * 0.7})`);
-    grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    // 振幅：靠近顶部/底部时收窄，避免露出边界外
+    const edgeFade = Math.min(1, Math.min(revealRatio, 1 - revealRatio) * 4);
+    const amp = Math.min(26, h * 0.035) * Math.max(0.35, edgeFade);
 
+    const waveY = (x) => {
+      const u = x / Math.max(1, w);
+      return baseY
+        + Math.sin(u * Math.PI * 2 * 2.0 + tSec * 1.6) * amp
+        + Math.sin(u * Math.PI * 2 * 3.7 - tSec * 2.4) * amp * 0.5
+        + Math.sin(u * Math.PI * 2 * 6.1 + tSec * 3.1) * amp * 0.25;
+    };
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(0, h);
+    const steps = 64;
+    for (let i = 0; i <= steps; i++) {
+      const x = (w * i) / steps;
+      ctx.lineTo(x, waveY(x));
+    }
+    ctx.lineTo(w, h);
+    ctx.closePath();
+    ctx.clip();
+
+    // 在波浪区域内铺彩版（从底部到波浪线）
+    ctx.drawImage(bgColor, 0, baseY - amp * 2, bgW, bgH - baseY + amp * 3,
+                  0, baseY - amp * 2, bgW, bgH - baseY + amp * 3);
+    ctx.restore();
+
+    // ---- ② 分界线高光：一条贴着波浪线的柔光 ----
+    ctx.save();
     ctx.globalCompositeOperation = 'lighter';
+    ctx.beginPath();
+    for (let i = 0; i <= steps; i++) {
+      const x = (w * i) / steps;
+      const y = waveY(x);
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.strokeStyle = 'rgba(140, 225, 255, 0.22)';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(220, 245, 255, 0.16)';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.restore();
+
+    // ---- ③ 升档光波（700ms 一次） ----
+    if (bgWaveStart < 0) {
+      // 没有光波也要把当前层画到屏幕上（波浪线要动）
+      if (typeof drawingContext !== 'undefined') {
+        drawingContext.drawImage(waveCanvas, 0, 0, w, h);
+      }
+      return;
+    }
+
+    const tt = (nowMs - bgWaveStart) / BG_WAVE_MS;
+    if (tt >= 1) {
+      bgWaveStart = -1;
+      if (typeof drawingContext !== 'undefined') {
+        drawingContext.drawImage(waveCanvas, 0, 0, w, h);
+      }
+      return;
+    }
+
+    // 光波前沿：从底部走到顶部
+    const frontY = h * (1 - tt);
+    const bandH = h * 0.20;
+    const a = 0.16 * (1 - tt * 0.5);   // 亮度较低，不抢画面
+
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    const grad = ctx.createLinearGradient(0, frontY - bandH, 0, frontY + bandH * 0.15);
+    grad.addColorStop(0, 'rgba(120, 220, 255, 0)');
+    grad.addColorStop(0.55, 'rgba(150, 235, 255, ' + a + ')');
+    grad.addColorStop(0.82, 'rgba(235, 250, 255, ' + (a * 0.7) + ')');
+    grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
     ctx.fillStyle = grad;
-    ctx.fillRect(0, frontY - bandH, w, bandH * 1.6);
+    ctx.fillRect(0, frontY - bandH, w, bandH * 1.4);
+    ctx.restore();
 
-    // 前沿亮线
-    const lineGrad = ctx.createLinearGradient(0, frontY - 4, 0, frontY + 4);
-    lineGrad.addColorStop(0, 'rgba(200, 245, 255, 0)');
-    lineGrad.addColorStop(0.5, `rgba(235, 250, 255, ${0.35 * (1 - tt)})`);
-    lineGrad.addColorStop(1, 'rgba(200, 245, 255, 0)');
-    ctx.fillStyle = lineGrad;
-    ctx.fillRect(0, frontY - 4, w, 8);
-
-    // ---- 把这一层叠到屏幕（p5 画布）上 ----
-    // 由 drawBackdrop 调用后立即绘制，保证在背景之上、音符之下
     if (typeof drawingContext !== 'undefined') {
       drawingContext.drawImage(waveCanvas, 0, 0, w, h);
     }
