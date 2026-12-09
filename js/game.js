@@ -1145,7 +1145,11 @@ function buildChartFromSimai(parsed) {
         // ---- 首判 + 尾判 两段式 ----
         // 原版 maimai 的星星要在起点接住（首判），一路跟到终点（尾判），
         // 两段各算一次判定。这里用 tailTime 表示「滑到终点」的时刻。
-        tailTime: n.hitTime + starTravelTime(),
+        //
+        // 用 noteTravelTime() 而不是 starTravelTime()：
+        // 星星的「出现 → 到起点」和「起点 → 终点」用同一时长，
+        // 这样视觉进度和判定节奏一致，不会出现「已经滑到终点但进度条没走完」。
+        tailTime: n.hitTime + noteTravelTime(),
         headJudged: false,     // 首判是否已完成（起点接住）
         tailJudged: false,     // 尾判是否已完成（滑到终点）
         sliding: false,        // 是否正在滑动中
@@ -1257,7 +1261,8 @@ async function loadChart(index) {
 
 /** 音符的飞行时间（slide 用另一套） */
 function noteTravel(n) {
-  return n.type === 'slide' ? starTravelTime() : noteTravelTime();
+  // 星星和 tap 用同样的飞行时长 —— 提前量一致，玩家好预判
+  return noteTravelTime();
 }
 
 /** 音符当前进度：0 = 刚出现，1 = 到达判定圈 */
@@ -2523,62 +2528,37 @@ function drawHandIndicators(opts) {
     // 原因：tap/hold 的判定点是腕点，如果旁边还飘着几个指尖小点，
     // 玩家会误以为那些小点才是判定位置，瞄着它们捏反而判到隔壁格。
     // 只有星星（手指指过去）才需要看到指尖，所以那时才画。
+    // ---- 星星状态（用腕点，和判定一致）----
     //
-    // 三种情况都算「滑动状态」：
-    //   ① 已经接住，星星跟着指尖走
-    //   ② 没接住，但指尖已经进入起点范围（准备接）
-    //   ③ 没接住，但指尖就在星星附近（可以中途补救）
+    // 「拖星」= 腕点已接住星星，正在拖
+    // 「可滑」= 腕点已经到起点附近，但还没判成接住
     const slideHover = (() => {
       if (typeof notes === 'undefined' || !Array.isArray(notes)) return null;
-      const tips = [hand.points[4], hand.points[8], hand.points[12]]
-        .filter((pt) => pt && Number.isFinite(pt.x) && Number.isFinite(pt.y));
-      if (!tips.length) return null;
+      const wpt = hand.points[0];
+      if (!wpt || !Number.isFinite(wpt.x) || !Number.isFinite(wpt.y)) return null;
 
       const grabR = judgeRadius * SLIDE_FINGER_RATIO * 1.8;
 
       for (const n of notes) {
         if (n.type !== 'slide' || n.judged) continue;
 
-        const from = n.fromAngle ?? n.angle;
-        const startPos = polarPosition(from, judgeRadius);
-
         // ① 已接住
         if (n.grabbed && n.grabX !== undefined) {
-          for (const tip of tips) {
-            if (dist(tip.x, tip.y, n.grabX, n.grabY) < 120) {
-              return { state: 'grabbed', note: n };
-            }
+          if (dist(wpt.x, wpt.y, n.grabX, n.grabY) < 130) {
+            return { state: 'grabbed', note: n };
           }
           continue;
         }
 
-        // ② / ③ 未接住：指尖在起点或星星附近 → 算「准备滑」
-        const now = chartTimeMs();
-        const autoPos = notePosition(n, now);
-        for (const tip of tips) {
-          if (dist(tip.x, tip.y, startPos.x, startPos.y) < grabR) {
-            return { state: 'ready', note: n };
-          }
-          if (dist(tip.x, tip.y, autoPos.x, autoPos.y) < grabR) {
-            return { state: 'ready', note: n };
-          }
+        // ② 未接住：腕点在起点附近
+        const from = n.fromAngle ?? n.angle;
+        const startPos = polarPosition(from, judgeRadius);
+        if (dist(wpt.x, wpt.y, startPos.x, startPos.y) < grabR) {
+          return { state: 'ready', note: n };
         }
       }
       return null;
     })();
-
-    const isSlidingNow = slideHover !== null;
-
-    if (isSlidingNow) {
-      const tipIdx = [4, 8, 12];
-      for (let k = 0; k < tipIdx.length; k++) {
-        const tp = hand.points[tipIdx[k]];
-        if (!tp || !Number.isFinite(tp.x) || !Number.isFinite(tp.y)) continue;
-        noStroke();
-        fill(tipIdx[k] === 8 ? color(0, 212, 255, 200) : color(255, 255, 255, 110));
-        circle(tp.x, tp.y, tipIdx[k] === 8 ? 9 : 6);
-      }
-    }
 
     // ---------- ④ 状态文字 ----------
     // 位置固定在腕点下方，避免和判定点重叠
@@ -2861,14 +2841,26 @@ function checkHandHits(now) {
  *   3. 指尖拖到终点范围 → 完成（记尾判等级）
  *   4. 指尖离星星过远 → 松手（可以再抓回来）
  */
+/**
+ * 星星判定 —— 用【腕点】识别，和 tap/hold 保持一致。
+ *
+ * 为什么不看指尖：
+ *   屏幕上画给玩家看的最大那个圆圈就是腕点，
+ *   玩家自然瞄着它伸过去。如果判定看指尖（在腕点前方几十像素），
+ *   实际落点会偏一大截，经常判到隔壁判定点。
+ *
+ * 判定流程：
+ *   1. 腕点进起点范围 → 接住（记首判等级）
+ *   2. 接住后星星跟腕点
+ *   3. 腕点拖到终点范围 → 完成（记尾判等级）
+ */
 function checkSlideSwipes(judgeNow) {
   const posNow = chartTimeMs();
 
   for (const hand of hands) {
-    // 三个指尖任选（拇指/食指/中指）
-    const tips = [hand.points[4], hand.points[8], hand.points[12]]
-      .filter((pt) => pt && Number.isFinite(pt.x) && Number.isFinite(pt.y));
-    if (!tips.length) continue;
+    // 腕点
+    const w = hand.points[0];
+    if (!w || !Number.isFinite(w.x) || !Number.isFinite(w.y)) continue;
 
     for (const n of notes) {
       if (n.type !== 'slide' || n.judged) continue;
@@ -2881,32 +2873,19 @@ function checkSlideSwipes(judgeNow) {
       const hitR = judgeRadius * SLIDE_FINGER_RATIO;
       const endHitR = judgeRadius * SLIDE_END_RATIO;
 
-      // 星星当前该在哪（自主滑行）
-      const autoPos = notePosition(n, posNow);
-      const starPos = n.grabbed ? { x: n.grabX, y: n.grabY } : autoPos;
-
-      // 找离「起点」最近的指尖，和离「星星」最近的指尖
-      let tipToStart = null, dStart = Infinity;
-      let tipToStar = null, dStar = Infinity;
-      for (const tip of tips) {
-        const ds = dist(tip.x, tip.y, startPos.x, startPos.y);
-        if (ds < dStart) { dStart = ds; tipToStart = tip; }
-        const dt = dist(tip.x, tip.y, starPos.x, starPos.y);
-        if (dt < dStar) { dStar = dt; tipToStar = tip; }
-      }
+      // 腕点到起点 / 终点的距离
+      const dStart = dist(w.x, w.y, startPos.x, startPos.y);
+      const dEnd = dist(w.x, w.y, endPos.x, endPos.y);
 
       // ---- ① 未接住：判断能不能接住 ----
       if (!n.grabbed) {
-        // 只在「星星出现 ~ 尾判宽限」之间可接
-        const appearT = n.hitTime - noteTravel(n);
+        const appearT = n.hitTime - starAppearTime();
         const endT = (n.tailTime || n.hitTime) + SLIDE_GRACE_MS;
         if (posNow < appearT || posNow > endT) continue;
 
-        // 判定标准放宽：指尖到起点 或 到星星本身，任一够近就算接住
-        const canGrab = dStart < hitR * 1.8 || dStar < hitR * 1.8;
+        // 腕点在起点附近，或已经在终点附近，都算接住
+        const canGrab = dStart < hitR * 1.8 || dEnd < endHitR;
         if (!canGrab) continue;
-
-        const useTip = (dStart < hitR * 1.8) ? tipToStart : tipToStar;
 
         // 首判等级（只在第一次接住时记）
         if (!n.headJudged) {
@@ -2918,28 +2897,21 @@ function checkSlideSwipes(judgeNow) {
           n.headJudged = true;
           n.slideGrade = grade;
           playHoldStartSound();
-          if (typeof HitFX !== 'undefined') HitFX.spawn(useTip.x, useTip.y, 'great');
+          if (typeof HitFX !== 'undefined') HitFX.spawn(w.x, w.y, 'great');
         }
 
-        // 接住：星星直接贴到指尖上
         n.grabbed = true;
-        n.grabX = useTip.x;
-        n.grabY = useTip.y;
-        // 不记偏移：星星就该在指尖下面，拖动最直观
-        n.grabOffsetX = 0;
-        n.grabOffsetY = 0;
         n.grabHandId = hand.id;
+        n.grabX = w.x;
+        n.grabY = w.y;
         continue;
       }
 
-      // ---- ② 已接住：先更新星星位置（贴到指尖）----
-      n.grabX = tipToStar.x;
-      n.grabY = tipToStar.y;
+      // ---- ② 已接住：星星跟腕点 ----
+      n.grabX = w.x;
+      n.grabY = w.y;
 
-      // ---- ③ 判断是否到终点 ----
-      // 用「指尖到终点」的距离，这是玩家实际可控的量
-      const dEnd = dist(tipToStar.x, tipToStar.y, endPos.x, endPos.y);
-
+      // ---- ③ 到终点 ----
       if (dEnd < endHitR) {
         const diff = abs(judgeNow - n.tailTime);
         let g2;
@@ -2954,19 +2926,10 @@ function checkSlideSwipes(judgeNow) {
         applyJudge(n, g2, posNow, { atAngle: to, atRadius: judgeRadius });
         break;
       }
-
-      // ---- ④ 松手判定 ----
-      // 星星刚贴到指尖上，dStar 应该 ≈ 0。
-      // 只有当指尖和星星真的分开（理论上不会，除非数据异常）才算松手。
-      // 实际松手由「手消失」反映：hands 里没有这只手了。
-      if (dStar > hitR * 3) {
-        n.grabbed = false;
-      }
     }
   }
 
-  // ---- 手消失了 → 断开抓取 ----
-  // 之前没这段：手移出画面后 grabbed 一直为 true，星星卡在原地
+  // 手消失了 → 断开抓取
   const alive = new Set(hands.map((h) => h.id));
   for (const n of notes) {
     if (n.type !== 'slide' || !n.grabbed || n.judged) continue;
@@ -2975,6 +2938,17 @@ function checkSlideSwipes(judgeNow) {
       n.grabHandId = undefined;
     }
   }
+}
+
+/**
+ * 星星「提前多久出现」。
+ *
+ * 之前用 starTravelTime()（1500ms，比 tap 的 2000ms 短），
+ * 所以星星比 tap 出来得晚，玩家来不及反应。
+ * 现在统一用 noteTravelTime()，和 tap/hold 同时出现。
+ */
+function starAppearTime() {
+  return noteTravelTime();
 }
 
 /**
