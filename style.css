@@ -519,20 +519,30 @@ input[type="range"]::-moz-range-thumb {
 }
 
 /* --------------------------------------------------------------------------
-   完成度显示（右上角，参考 maimai DX 的 101% 上限）
+   左上角 HUD：分数 + 完成度并排
+   --------------------------------------------------------------------------
+   两者放进同一个 flex 容器，完成度紧挨着分数；
+   原先完成度自己 fixed 在右上角，会和暂停按钮撞在一起。
    -------------------------------------------------------------------------- */
-#achieve-box {
+#hud-left {
   position: fixed;
   top: 24px;
-  right: 24px;
+  left: 24px;
   z-index: 5;
+  display: flex;
+  align-items: stretch;
+  gap: 12px;
+  pointer-events: none;
+}
+
+/* 完成度（参考 maimai DX 的 101% 上限） */
+#achieve-box {
   padding: 10px 18px 12px;
   border-radius: 12px;
   background: var(--hud-bg);
   border: 1px solid var(--divider);
   backdrop-filter: blur(6px);
-  text-align: right;
-  pointer-events: none;
+  text-align: left;
   min-width: 132px;
 }
 
@@ -707,11 +717,8 @@ input[type="range"]::-moz-range-thumb {
   text-shadow: 0 0 18px rgba(0, 212, 255, 0.5);
 }
 
-/* 分数：左上角固定，大字号白/青色 */
+/* 分数：左上角第一格，大字号白/青色 */
 #score-box {
-  position: fixed;
-  top: 24px;
-  left: 24px;
   padding: 10px 20px;
   border-radius: 12px;
   background: var(--hud-bg);
@@ -724,8 +731,6 @@ input[type="range"]::-moz-range-thumb {
   letter-spacing: 1px;
   font-variant-numeric: tabular-nums;
   text-shadow: 0 0 16px rgba(0, 212, 255, 0.45);
-  z-index: 5;
-  pointer-events: none;
 }
 
 /* 连击：屏幕中央，纵向排列 */
@@ -1304,10 +1309,11 @@ body.tip-showing #combo-box {
   color: var(--cyan);
 }
 
+/* 暂停：右上角独占。完成度挪到左上角之后，这里不再有元素重叠。 */
 #btn-pause {
   position: fixed;
-  top: 20px;
-  right: 20px;
+  top: 24px;
+  right: 24px;
   z-index: 15;
   padding: 8px 18px;
   font-size: 14px;
@@ -1816,6 +1822,7 @@ body.calibrating-mode .settings-group.calib-keep {
 }
 
 /* 校准期间隐藏游戏 HUD */
+body.calibrating-mode #hud-left,
 body.calibrating-mode #score-box,
 body.calibrating-mode #achieve-box,
 body.calibrating-mode #combo-box,

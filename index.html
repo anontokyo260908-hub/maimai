@@ -235,13 +235,16 @@
             <span id="judge-text"></span>
     </div>
 
-    <!-- 分数（左上角） -->
-    <div id="score-box">0</div>
+    <!-- 左上角：分数 + 完成度，并排一组 -->
+    <div id="hud-left">
+      <!-- 分数 -->
+      <div id="score-box">0</div>
 
-    <!-- 完成度（右上角，参考 maimai DX 的 101% 上限） -->
-    <div id="achieve-box">
-      <span id="achieve-num">0.00</span><span id="achieve-unit">%</span>
-      <div id="achieve-bar"><div id="achieve-fill"></div></div>
+      <!-- 完成度（参考 maimai DX 的 101% 上限） -->
+      <div id="achieve-box">
+        <span id="achieve-num">0.00</span><span id="achieve-unit">%</span>
+        <div id="achieve-bar"><div id="achieve-fill"></div></div>
+      </div>
     </div>
 
     <!-- 连击（屏幕中央，连击 >= 2 时显示） -->
