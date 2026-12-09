@@ -3887,7 +3887,11 @@ function setTutorialChrome(on) {
   if (pauseBtn) pauseBtn.style.display = on ? 'none' : '';
 }
 
-function startTutorial() {
+/**
+ * 进入互动教程。
+ * @param {number} fromIndex 从第几课开始（0 起）。课程目录点某一课时传进来。
+ */
+function startTutorial(fromIndex) {
   if (typeof Tutorial === 'undefined') {
     console.warn('[教程] 模块未加载');
     return;
@@ -3931,7 +3935,7 @@ function startTutorial() {
   songStarted = false;
 
   // 交给教程模块（它会设置 chartNotes / tutorialStartWall / HUD）
-  Tutorial.start();
+  Tutorial.start(fromIndex);
 
   console.log('[教程] 互动教程已启动');
 }

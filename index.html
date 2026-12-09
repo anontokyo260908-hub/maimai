@@ -84,30 +84,10 @@
         </p>
       </div>
 
-      <div class="tut-feature-grid">
-        <div class="tut-feature">
-          <span class="tut-feat-icon" style="color:#ff3b6b">●</span>
-          <span>单点</span>
-        </div>
-        <div class="tut-feature">
-          <span class="tut-feat-icon" style="color:#ffd54a">▬</span>
-          <span>长按</span>
-        </div>
-        <div class="tut-feature">
-          <span class="tut-feat-icon" style="color:#ffd54a">●●</span>
-          <span>双压</span>
-        </div>
-        <div class="tut-feature">
-          <span class="tut-feat-icon" style="color:#ffd54a">★</span>
-          <span>滑动</span>
-        </div>
-        <div class="tut-feature">
-          <span class="tut-feat-icon" style="color:#00d4ff">▢</span>
-          <span>触摸</span>
-        </div>
-      </div>
+      <!-- 课程目录：每一课都可以直接点进去 -->
+      <div id="tut-catalog-menu" class="tut-catalog"></div>
 
-      <button id="btn-tutorial-start" class="tutorial-start-btn">开始教程</button>
+      <button id="btn-tutorial-start" class="tutorial-start-btn">从第一课开始</button>
     </div>
   </section>
 
@@ -270,9 +250,19 @@
 
     <!-- 教程操作按钮：固定在右上角，不遮挡中央文字和圆盘 -->
     <div id="tut-actions" hidden>
+      <button id="tut-hud-catalog">目录</button>
       <button id="tut-hud-pause">暂停</button>
       <button id="tut-hud-skip">跳过本课</button>
       <button id="tut-hud-exit">退出教程</button>
+    </div>
+
+    <!-- 教程内目录：随时跳到任意一课 -->
+    <div id="tut-catalog-panel" hidden>
+      <div class="tut-cat-box">
+        <h3 class="tut-cat-title">选择课程</h3>
+        <div id="tut-catalog-list" class="tut-catalog"></div>
+        <button id="tut-catalog-close" class="tut-btn-ghost">关闭</button>
+      </div>
     </div>
 
     <!-- 倒数数字 -->

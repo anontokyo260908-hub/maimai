@@ -28,7 +28,13 @@ function bind(id, event, handler) {
 // ---------------------------------------------------------------------------
 
 // 教程：弹窗盖在菜单上，不隐藏 #menu
-bind('btn-tutorial', 'click', () => show('tutorial'));
+bind('btn-tutorial', 'click', () => {
+  show('tutorial');
+  // 目录由教程模块渲染 —— 课程数据只在那边维护，避免两处各写一份
+  if (typeof Tutorial !== 'undefined' && Tutorial.renderCatalogs) {
+    Tutorial.renderCatalogs();
+  }
+});
 bind('btn-tutorial-back', 'click', () => hide('tutorial'));
 
 // 开始互动教程：直接进游戏场景，由教程模块接管
@@ -40,7 +46,7 @@ bind('btn-tutorial-start', 'click', () => {
   hide('tutorial');
   hide('menu');
   show('game');
-  startTutorial();
+  startTutorial(0);   // 从第一课开始
 });
 
 // 设置

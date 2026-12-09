@@ -61,6 +61,10 @@ const Tutorial = (function () {
     {
       id: 'tap',
       title: '第一课 · 单点 TAP',
+      icon: '●',
+      tint: '#ff3b6b',
+      desc: '音符压到判定点时捏合',
+      short: '单点',
       tips: [
         '欢迎来到 <b>maimai 手势音乐游戏</b>！',
         '跟着接下来的教程，进入 maimai 的世界吧',
@@ -79,6 +83,10 @@ const Tutorial = (function () {
     {
       id: 'hold',
       title: '第二课 · 长按 HOLD',
+      icon: '▬',
+      tint: '#ffd54a',
+      desc: '捏住不放，一直跟到尾巴',
+      short: '长按',
       tips: [
         '<b>黄色长条</b>是长按音符',
         '头部压到判定点时<b>捏合</b>，<b>不要松手</b>',
@@ -95,6 +103,10 @@ const Tutorial = (function () {
     {
       id: 'double',
       title: '第三课 · 双压 DOUBLE',
+      icon: '●●',
+      tint: '#ffd54a',
+      desc: '两只手同时捏合两个判定点',
+      short: '双压',
       tips: [
         '两个判定点会在<b>同一时刻</b>出音符',
         '这时圆圈会变成<b>黄色</b>，中间还有一条连线',
@@ -111,6 +123,10 @@ const Tutorial = (function () {
     {
       id: 'slide',
       title: '第四课 · 滑动 SLIDE',
+      icon: '★',
+      tint: '#ffd54a',
+      desc: '用手指顺着箭头划过星星',
+      short: '滑动',
       tips: [
         '星星有首尾，会滑向箭头方向',
         '<b>用手指</b>顺着箭头划过它就行',
@@ -126,6 +142,10 @@ const Tutorial = (function () {
     {
       id: 'touch',
       title: '第五课 · 触摸 TOUCH',
+      icon: '▢',
+      tint: '#00d4ff',
+      desc: '用手掌盖住内侧的高亮箭头',
+      short: '触摸',
       tips: [
         '圆盘<b>内侧</b>会出现<b>高亮黄色箭头</b>',
         '在<b>箭头</b>即将<b>抵达中心</b>时，用<b>手掌</b>盖住它',
@@ -227,12 +247,22 @@ const Tutorial = (function () {
   // -------------------------------------------------------------------------
   // 流程
   // -------------------------------------------------------------------------
-  function start() {
+  /**
+   * 开始教程。
+   * @param {number} fromIndex 从第几课开始（0 起）。默认 0 = 第一课。
+   *
+   * 支持指定起始课，是因为课程目录允许直接点进任意一课 ——
+   * 玩家想复习滑动，不该被迫从单点重新打一遍。
+   */
+  function start(fromIndex) {
     active = true;
     finished = false;
-    lessonIndex = 0;
+    paused = false;
+    const from = Number.isFinite(fromIndex) ? fromIndex : 0;
+    lessonIndex = Math.max(0, Math.min(from, LESSONS.length - 1));
     bindHudButtons();
-    startLesson(0);
+    renderCatalogs();
+    startLesson(lessonIndex);
   }
 
   function startLesson(idx) {
@@ -286,6 +316,23 @@ const Tutorial = (function () {
 
   function retry() { startLesson(lessonIndex); }
 
+  /**
+   * 跳到第 idx 课。
+   * 和 next()/retry() 的区别：它会先解掉「结果卡片」造成的暂停，
+   * 否则从结算界面点目录跳课，时间轴还冻着，新课一进去就不动。
+   */
+  function jumpTo(idx) {
+    const i = Math.max(0, Math.min(Number(idx) || 0, LESSONS.length - 1));
+    paused = false;
+    setCatalogOpen(false);
+    if (!active) {
+      // 从菜单直接跳课：走完整启动流程（切屏、摄像头、HUD）
+      if (typeof startTutorial === 'function') startTutorial(i);
+      return;
+    }
+    startLesson(i);
+  }
+
   function next() {
     if (lessonIndex + 1 >= LESSONS.length) { complete(); return; }
     startLesson(lessonIndex + 1);
@@ -312,6 +359,7 @@ const Tutorial = (function () {
     // 关键：教程把 chartNotes 换成了课程音符，退出时必须标记，
     // 否则回到正式游戏后谱面是空的（音符一个都不出）。
     chartNeedsReload = true;
+    setCatalogOpen(false);
     // 恢复完成度框和暂停按钮
     if (typeof setTutorialChrome === 'function') setTutorialChrome(false);
     hideTutorialHud();
@@ -937,6 +985,10 @@ const Tutorial = (function () {
     const prog = el('tut-progress');
     if (prog) prog.textContent = `本课进度：${hitsThisLesson} / ${lesson.passNeed}`;
 
+    // 目录面板开着的时候，当前课上会变化 → 同步高亮
+    const catPanel = el('tut-catalog-panel');
+    if (catPanel && !catPanel.hidden) renderCatalogs();
+
     const dots = el('tut-dots');
     if (dots) {
       dots.innerHTML = LESSONS.map((_, i) => {
@@ -944,6 +996,63 @@ const Tutorial = (function () {
         return `<span class="tut-dot ${cls}"></span>`;
       }).join('');
     }
+  }
+
+  // -------------------------------------------------------------------------
+  // 课程目录
+  // -------------------------------------------------------------------------
+  /**
+   * 画一个课程目录。
+   *
+   * 菜单页和教程内各有一份（同一份 HTML 结构，容器 id 不同）：
+   *   #tut-catalog-menu  —— 主菜单「教程」，点任意一课直接进
+   *   #tut-catalog-list  —— 教程中点右上角「目录」，随时跳课
+   */
+  function catalogHtml(currentIdx) {
+    return LESSONS.map((les, i) => {
+      const cls = i === currentIdx ? ' tut-card now' : ' tut-card';
+      const no = i + 1;
+      return '<button class="' + cls.trim() + '" data-lesson="' + i + '"' +
+        ' style="--tint:' + les.tint + '">' +
+        '<span class="tut-card-no">' + no + '</span>' +
+        '<span class="tut-card-icon">' + les.icon + '</span>' +
+        '<span class="tut-card-text">' +
+          '<span class="tut-card-name">' + les.short + '</span>' +
+          '<span class="tut-card-desc">' + les.desc + '</span>' +
+        '</span>' +
+      '</button>';
+    }).join('');
+  }
+
+  function renderCatalogs() {
+    const menu = el('tut-catalog-menu');
+    if (menu) {
+      menu.innerHTML = catalogHtml(-1);
+      menu.querySelectorAll('.tut-card').forEach((btn) => {
+        btn.addEventListener('click', () => jumpTo(Number(btn.dataset.lesson)));
+      });
+    }
+
+    const list = el('tut-catalog-list');
+    if (list) {
+      list.innerHTML = catalogHtml(lessonIndex);
+      list.querySelectorAll('.tut-card').forEach((btn) => {
+        btn.addEventListener('click', () => jumpTo(Number(btn.dataset.lesson)));
+      });
+    }
+  }
+
+  /** 教程内目录面板的开关 */
+  function setCatalogOpen(open) {
+    const panel = el('tut-catalog-panel');
+    if (!panel) return;
+    panel.hidden = !open;
+    if (open) renderCatalogs();
+  }
+
+  function toggleCatalog() {
+    const panel = el('tut-catalog-panel');
+    setCatalogOpen(!!(panel && panel.hidden));
   }
 
   function setCountdown(text) {
@@ -958,6 +1067,12 @@ const Tutorial = (function () {
   function bindHudButtons() {
     if (hudButtonsBound) return;
     hudButtonsBound = true;
+
+    const catBtn = el('tut-hud-catalog');
+    if (catBtn) catBtn.addEventListener('click', toggleCatalog);
+
+    const catClose = el('tut-catalog-close');
+    if (catClose) catClose.addEventListener('click', () => setCatalogOpen(false));
 
     // 暂停 / 继续：和正式游玩一样的暂停弹窗
     const pauseBtn = el('tut-hud-pause');
@@ -1078,7 +1193,8 @@ const Tutorial = (function () {
   }
 
   return {
-    start, exit, retry, next,
+    start, exit, retry, next, jumpTo,
+    renderCatalogs, setCatalogOpen, toggleCatalog,
     update, onNoteJudged, drawDemo,
     isActive: () => active,
     isFinished: () => finished,
