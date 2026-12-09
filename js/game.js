@@ -1405,6 +1405,19 @@ function hexPath(cx, cy, r, ang) {
   endShape(CLOSE);
 }
 
+/**
+ * 教程演示阶段的外部格子高亮。
+ *
+ * 教程讲解时 notes 是空的（演示音符不进真实谱面），
+ * 格子底纹不知道有音符要来，就不会变黄。
+ * 所以由 Tutorial.drawDemo 通过 window.__touchDemoHot 注入当前高亮格。
+ *
+ * 格式：{ key: "B3", progress: 0..1 } 或 null
+ */
+function getDemoTouchHot() {
+  return window.__touchDemoHot || null;
+}
+
 function drawTouchZoneGrid(now) {
   const R = judgeRadius * TOUCH_RADIUS_RATIO;
   if (R < 20) return;
@@ -1419,6 +1432,13 @@ function drawTouchZoneGrid(now) {
       const key = (n.zone || 'A').toUpperCase() + (n.zoneIndex || 1);
       if (hot[key] === undefined || p > hot[key]) hot[key] = p;
     }
+  }
+
+  // 教程演示注入的高亮（讲解阶段 notes 是空的，靠这个显示格子）
+  const demoHot = getDemoTouchHot();
+  if (demoHot && demoHot.key) {
+    const pv = demoHot.progress === undefined ? 0.5 : demoHot.progress;
+    if (hot[demoHot.key] === undefined || pv > hot[demoHot.key]) hot[demoHot.key] = pv;
   }
 
   const hexR = R * TOUCH_HEX_RADIUS;
@@ -1443,15 +1463,15 @@ function drawTouchZoneGrid(now) {
     // 和音符本体同色，一眼能看出「音符要落在这一格」。
     if (p === undefined) {
       stroke(255, 255, 255, alpha);
+      strokeWeight(1.2);
     } else {
       const gc = color(TOUCH_COLOR);
       gc.setAlpha(alpha);
       stroke(gc);
-      strokeWeight(2.4);
-      // 高亮时格子再粗一点，越接近判定时刻越明显
-      strokeWeight(constrain(2.4 + 2.2 * Math.max(0, 1 - Math.abs(p - 1) * 2.2), 2.4, 4.6));
+      // 越接近判定时刻（p→1）格子线越粗，形成「收紧」的视觉提示
+      const closeness = Math.max(0, 1 - Math.abs(p - 1) * 2.2);
+      strokeWeight(2.4 + 2.2 * closeness);
     }
-    strokeWeight(p === undefined ? 1.2 : (typeof strokeWeight === 'function' ? undefined : undefined) || 2.4);
 
     const s2 = hexR * 0.94;
 
@@ -1908,6 +1928,77 @@ function drawHoldNote(n, now) {
  *   · 星星本体：沿弧线从起点滑向终点
  *   · 滑动中的拖尾：让「正在跟手」看得很清楚
  */
+/**
+ * 星星的绘制位置，带「从屏幕外飞入」效果。
+ *
+ * 原版 maimai 的星星不是凭空出现在起点，
+ * 而是从屏幕外朝起点飞过来，到了起点才开始沿箭头滑动。
+ *
+ * @param {object} n 音符
+ * @param {number} now 谱面时间
+ * @param {number} travel 该音符飞行时长（ms）
+ * @param {number} flyInRatio 前多少比例的时间用于飞入
+ */
+function notePositionForDraw(n, now, travel, flyInRatio) {
+  const rawP = noteProgress(n, now);   // 0 = 到起点，1 = 到终点
+
+  // 已经在轨迹上 → 正常位置
+  if (rawP >= 0) return notePosition(n, now);
+
+  // ---- 飞入阶段 ----
+  // rawP < 0 表示还没到起点。noteProgress 的定义是
+  //   rawP = (now - (hitTime - travel)) / travel
+  // 所以 rawP = -1 时「离起点还有一整个 travel」，那是屏幕外。
+  // rawP = 0 时正好到起点。
+  const flyP = constrain(rawP + 1, 0, 1);
+
+  const from = n.fromAngle ?? n.angle;
+  const startPos = polarPosition(from, judgeRadius);
+
+  // 起点相对圆心的方向 → 屏幕外同方向的位置
+  const dx = startPos.x - centerX;
+  const dy = startPos.y - centerY;
+  const len = Math.max(1, Math.hypot(dx, dy));
+  const outR = Math.max(width, height) * 0.78;
+  const fromX = centerX + (dx / len) * outR;
+  const fromY = centerY + (dy / len) * outR;
+
+  // easeOut：先快后慢，飞入更自然
+  const e2 = 1 - Math.pow(1 - flyP, 2.2);
+
+  return {
+    x: fromX + (startPos.x - fromX) * e2,
+    y: fromY + (startPos.y - fromY) * e2,
+    ang: Math.atan2(dy, dx),
+  };
+}
+
+/**
+ * 星星旋转速度：跟随它的移动速度。
+ *
+ * 每个音符记住上一帧位置，算出位移，再换算成角速度。
+ * 移动快（飞入、滑行）→ 转得快；停着 → 几乎不转。
+ */
+function updateStarSpin(n, posNow, now) {
+  const dt = Math.max(1, now - (n._lastSpinT === undefined ? now - 16 : n._lastSpinT));
+  n._lastSpinT = now;
+
+  if (n._lastSpinPos) {
+    const moved = Math.hypot(posNow.x - n._lastSpinPos.x, posNow.y - n._lastSpinPos.y);
+    // 位移 → 角速度：每移动 1px 转 0.006 弧度，再按帧时长归一化到 16ms
+    const target = (moved / dt) * 16 * 0.006;
+    // 平滑一下，避免抖动
+    n._rotSpeed = (n._rotSpeed === undefined ? target : n._rotSpeed * 0.7 + target * 0.3);
+  } else {
+    n._rotSpeed = 0.02;
+  }
+  n._lastSpinPos = { x: posNow.x, y: posNow.y };
+
+  if (n._rot === undefined) n._rot = (n.hitTime % 1000) / 1000 * TWO_PI;
+  n._rot += n._rotSpeed;
+  return n._rot;
+}
+
 function drawSlideNote(n, now) {
   const from = n.fromAngle ?? n.angle;
   const to = n.toAngle ?? n.angle;
@@ -1973,9 +2064,14 @@ function drawSlideNote(n, now) {
   // 之前接住后会画到 grabX/grabY（手指位置），等于屏幕上多了一个
   // 跟着手动的星星，和谱面那个重影 —— 玩家看到两个星星很困惑。
   // 现在星星只做谱面展示，「跟着手」由粉色识别点表示。
-  const pos = notePosition(n, now);
+  const travel = noteTravel(n);
+  const FLY_IN = 1.0;           // 飞入占整个「出现→起点」区间
+  const pos = notePositionForDraw(n, now, travel, FLY_IN);
 
-  const rot = (millis() / 620 + (n.hitTime % 1000) / 1000 * TWO_PI) % TWO_PI;
+  // ---- 旋转速度跟随移动速度 ----
+  // updateStarSpin 会算「这一帧移动了多远」再换算成角速度：
+  // 飞入和滑行时转得快，停着时几乎不转。
+  const rot = updateStarSpin(n, pos, now);
   // ---------- 接住状态：只在星星本体上加一圈高亮 ----------
   //
   // 星星本身永远在谱面轨迹上（不跟手），所以这里不能画「牵引线」。

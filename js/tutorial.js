@@ -28,18 +28,20 @@ const Tutorial = (function () {
   // -------------------------------------------------------------------------
   const BPM = 120;
   const BEAT_MS = 60000 / BPM;      // 一拍 500ms
-  const TIP_MS = 1900;              // 每条讲解文字停留时长
+  const TIP_MS = 3200;              // 每条讲解文字停留时长（加长，读得完）
+  const OPENING_MS = 2000;          // 进入教程后先静默这么久，再开始讲解
   const COUNTDOWN_MS = 3000;        // 倒数 3 秒（3 → 2 → 1）
-  // 重拍规则：每 4 拍一个重音，音符只在重拍出现。
-//   0嗒 1嗒 2嗒 [3咚] | 4嗒 5嗒 6嗒 [7咚] | ...
-// 这样和延迟校准、正式游玩的节奏感一致。
-function isAccentBeat(beat) {
-  return beat % 4 === 3;
-}
 
-// 第一个音符放在第一个重拍的【前一个重拍对齐位置】，
-// 也就是给玩家 4 拍熟悉节奏后，从第 3 拍的重音开始。
-const FIRST_NOTE_BEAT = 3;        // 第 3 拍是第一个重音
+  // 重拍规则：每 4 拍一个重音，音符只在重拍出现。
+  //   0嗒 1嗒 2嗒 [3咚] | 4嗒 5嗒 6嗒 [7咚] | ...
+  // 这样和延迟校准、正式游玩的节奏感一致。
+  function isAccentBeat(beat) {
+    return beat % 4 === 3;
+  }
+
+  // 第一个音符放在第一个重拍的【前一个重拍对齐位置】，
+  // 也就是给玩家 4 拍熟悉节奏后，从第 3 拍的重音开始。
+  const FIRST_NOTE_BEAT = 3;        // 第 3 拍是第一个重音
 
   // 教程音符统一放在圆盘【最下面两个键】，因为：
   //   · 手在画面下方，抬起来打得顺，识别也更稳
@@ -59,9 +61,11 @@ const FIRST_NOTE_BEAT = 3;        // 第 3 拍是第一个重音
       id: 'tap',
       title: '第一课 · 单点 TAP',
       tips: [
-        '音符会从判定圈外，朝判定点飞过来',
-        '当它<b>正好压在判定圈上</b>的那一刻 —— 捏合',
-        '捏合 = 拇指尖碰到食指尖，像捏住一粒米',
+        '欢迎来到 maimai 手势音乐游戏！',
+        '跟着接下来的教程，进入 maimai 的世界吧',
+        '音符会从屏幕中心，朝判定点飞过来',
+        '当它正好压在判定圈上的那一刻，手掌<b>捏合</b>',
+        '捏合 = <b>拇指尖</b>碰到<b>食指尖</b>，像捏住一粒米',
       ],
       passNeed: 4,
       pattern: [
@@ -75,8 +79,8 @@ const FIRST_NOTE_BEAT = 3;        // 第 3 拍是第一个重音
       id: 'hold',
       title: '第二课 · 长按 HOLD',
       tips: [
-        '黄色长条是长按音符，它有两个头',
-        '头部压到判定圈时捏合，然后<b>不要松手</b>',
+        '<b>黄色长条</b>是长按音符',
+        '头部压到判定圈时<b>捏合</b>，<b>不要松手</b>',
         '一直捏到尾巴也走过去，才算完成',
       ],
       passNeed: 4,
@@ -91,9 +95,9 @@ const FIRST_NOTE_BEAT = 3;        // 第 3 拍是第一个重音
       id: 'double',
       title: '第三课 · 双压 DOUBLE',
       tips: [
-        '两个判定点会<b>在同一时刻</b>出音符',
+        '两个判定点会在<b>同一时刻</b>出音符',
         '这时圆圈会变成<b>黄色</b>，中间还有一条连线',
-        '两只手同时捏合，一只手按一个',
+        '两只手在判定点上<b>同时捏合</b>，即为成功',
       ],
       passNeed: 4,
       pattern: [
@@ -107,9 +111,8 @@ const FIRST_NOTE_BEAT = 3;        // 第 3 拍是第一个重音
       id: 'slide',
       title: '第四课 · 滑动 SLIDE',
       tips: [
-        '星星会沿着判定圈滑向箭头方向',
-        '<b>顺着箭头挥动手臂</b>划过它就行',
-        '滑动不需要捏合，动作干脆一点更容易判到',
+        '星星有首尾，会滑向箭头方向',
+        '<b>用手指</b>顺着箭头划过它就行',
       ],
       passNeed: 4,
       pattern: [
@@ -123,9 +126,8 @@ const FIRST_NOTE_BEAT = 3;        // 第 3 拍是第一个重音
       id: 'touch',
       title: '第五课 · 触摸 TOUCH',
       tips: [
-        '圆盘内侧（内屏）会出现青色方块',
-        '用<b>手掌盖住</b>它，不需要捏合',
-        '青色代表内屏，和外面红色的外圈音符区分开',
+        '圆盘<b>内侧</b>会出现<b>高亮黄色箭头</b>',
+        '在<b>箭头</b>即将<b>抵达中心</b>时，用<b>手掌</b>盖住它',
       ],
       passNeed: 4,
       pattern: [
@@ -147,6 +149,7 @@ const FIRST_NOTE_BEAT = 3;        // 第 3 拍是第一个重音
 
   let introMs = 0;            // 本课讲解阶段总时长
   let tipIndex = -1;          // 当前显示到第几条讲解
+  let lastRenderedTipLesson = -1;  // updateTutorialHud 上次清空文字时的课号
   let lastCountdownNum = -1;  // 上一次显示的倒数字
 
   let lessonNotes = [];
@@ -236,13 +239,14 @@ const FIRST_NOTE_BEAT = 3;        // 第 3 拍是第一个重音
     const lesson = LESSONS[lessonIndex];
 
     // 讲解时长 = 每条提示的停留时间 + 倒数
-    introMs = lesson.tips.length * TIP_MS + COUNTDOWN_MS;
+    introMs = OPENING_MS + lesson.tips.length * TIP_MS + COUNTDOWN_MS;
 
     lessonNotes = buildLessonNotes(lesson);
     hitsThisLesson = 0;
     judgedThisLesson = 0;
     lastBeat = -1;
     tipIndex = -1;
+    lastRenderedTipLesson = -1;
     lastCountdownNum = -1;
     resultShown = false;
     lastDemoHitCycle = -1;
@@ -364,30 +368,34 @@ const FIRST_NOTE_BEAT = 3;        // 第 3 拍是第一个重音
 
   /** 讲解阶段：轮播文字 + 倒数 */
   function updateIntro(elapsed, lesson) {
+    // ---- 开场静默：什么都先不做 ----
+    // 玩家刚从菜单点进来，需要一个缓冲，不要立刻节奏轰鸣 + 文字闪现。
+    if (elapsed < OPENING_MS) {
+      setCountdown('');
+      return;
+    }
+
+    // 讲解阶段的时间要扣掉开场静默
+    const talkElapsed = elapsed - OPENING_MS;
     const tipsMs = lesson.tips.length * TIP_MS;
 
-    // 讲解阶段也有节拍鼓点！
-    //
-    // 之前只有讲解的提示音和倒数「咚」，中间是安静的，
-    // 玩家进入练习时节奏感是断的。
-    // 现在讲解阶段就按正常节拍走：每拍一声「嗒」，每 4 拍一声「咚」，
-    // 和练习阶段、正式游玩完全一致 —— 玩家从第一句讲解开始就在跟节奏。
-    if (elapsed < tipsMs + COUNTDOWN_MS) {
-      const introBeat = Math.floor(elapsed / BEAT_MS);
+    // 讲解阶段也有节拍鼓点（每拍「嗒」，每 4 拍「咚」）
+    if (talkElapsed < tipsMs + COUNTDOWN_MS) {
+      const introBeat = Math.floor(talkElapsed / BEAT_MS);
       if (introBeat !== lastIntroBeat) {
         lastIntroBeat = introBeat;
         playDrumBeat(isAccentBeat(introBeat));
       }
     }
 
-    if (elapsed < tipsMs) {
+    if (talkElapsed < tipsMs) {
       // 当前该显示第几条
-      const idx = Math.min(lesson.tips.length - 1, Math.floor(elapsed / TIP_MS));
+      const idx = Math.min(lesson.tips.length - 1, Math.floor(talkElapsed / TIP_MS));
       if (idx !== tipIndex) {
         tipIndex = idx;
         showTip(lesson.tips[idx], idx, lesson.tips.length);
-        // 每条提示出现时给一个轻提示音（和鼓点区分开，用更高的音）
-        if (typeof blip === 'function') blip(660, 0.08, 0.14, 'sine');
+        // 文字出现不放任何音效。
+        // 之前这里有个 660Hz 短音，玩家听起来就是「莫名其妙的声音」。
       }
       setCountdown('');
       lastCountdownNum = -1;
@@ -395,13 +403,12 @@ const FIRST_NOTE_BEAT = 3;        // 第 3 拍是第一个重音
     }
 
     // 倒数阶段
-    const cdElapsed = elapsed - tipsMs;
+    const cdElapsed = talkElapsed - tipsMs;
     const num = Math.ceil((COUNTDOWN_MS - cdElapsed) / 1000);
     if (num !== lastCountdownNum && num >= 1 && num <= 3) {
       lastCountdownNum = num;
       setCountdown(String(num));
-      // 数字切换的提示音（叠加在鼓点上，音量压低，不抢节拍）
-      if (typeof blip === 'function') blip(880, 0.06, 0.10, 'sine');
+      // 倒计时只改数字，不放额外音效（鼓点本身就在数拍）
       // 倒数时把最后一条讲解保留在卡片上
       if (tipIndex !== lesson.tips.length - 1) {
         tipIndex = lesson.tips.length - 1;
@@ -469,6 +476,8 @@ const FIRST_NOTE_BEAT = 3;        // 第 3 拍是第一个重音
   const DEMO_HIT_AT = 0.75;         // 第 4 拍（重拍）命中
 
   function drawDemo() {
+    // 每帧先清掉上一帧的注入，只有 touch 演示才重新设置
+    window.__touchDemoHot = null;
     if (!active || resultShown) return;
 
     const elapsed = chartTimeMs();
@@ -505,7 +514,6 @@ const FIRST_NOTE_BEAT = 3;        // 第 3 拍是第一个重音
 
     if (kind === 'touch') {
       // 触摸演示：和正式游玩完全同一套画法（四个箭头 + 中心圆）。
-      // 之前这里还留着旧版「外框 + 内缩方块」，导致教程里看到的是老样式。
       const touchItem = (lesson.pattern || []).find((it) => it.type === 'touch')
         || { zone: 'B', zi: 3 };
       const pos = touchZonePosition(touchItem.zone, touchItem.zi);
@@ -515,6 +523,15 @@ const FIRST_NOTE_BEAT = 3;        // 第 3 拍是第一个重音
       // 演示时间轴：phase 0 → 1，到 DEMO_HIT_AT 时箭头贴到中心圆
       const pIn = constrain(phase / DEMO_HIT_AT, 0, 1);
       const atHit = abs(phase - DEMO_HIT_AT) < 0.06;
+
+      // ★ 关键：把「当前演示的格子 + 进度」注入给 drawTouchZoneGrid，
+      //   让它也高亮这一格。
+      //   教程讲解阶段 notes 是空的，格子底纹不知道有音符要来，
+      //   所以之前演示时格子不会变黄。
+      window.__touchDemoHot = {
+        key: (touchItem.zone || 'B').toUpperCase() + (touchItem.zi || 1),
+        progress: pIn,
+      };
 
       const spread = lerp(TOUCH_ARROW_SPREAD_MAX, TOUCH_ARROW_SPREAD_MIN, pIn);
       const arrowLen = lerp(TOUCH_ARROW_LEN_MAX, TOUCH_ARROW_LEN_MIN, pIn);
@@ -842,9 +859,20 @@ const FIRST_NOTE_BEAT = 3;        // 第 3 拍是第一个重音
     const title = el('tut-title');
     if (title) title.textContent = lesson.title;
 
-    // 讲解阶段由 showTip 填内容；这里只保证不空
+    // 讲解文字完全由 showTip 控制。
+    //
+    // 这里【不要】预先填 lesson.tips[0]。
+    // 之前有这么一行 `if (!desc.innerHTML) desc.innerHTML = lesson.tips[0]`，
+    // 导致教程一进来（开场静默期）就已经显示第一条文字，
+    // 等 2 秒后 showTip 又显示同一句 —— 玩家看到的就是「出现了两次」。
     const desc = el('tut-desc');
-    if (desc && !desc.innerHTML) desc.innerHTML = lesson.tips[0];
+    if (desc) {
+      // 保持空白，等 updateIntro 到点后再由 showTip 填入
+      if (lessonIndex !== lastRenderedTipLesson) {
+        desc.innerHTML = '';
+        lastRenderedTipLesson = lessonIndex;
+      }
+    }
 
     const prog = el('tut-progress');
     if (prog) prog.textContent = `本课进度：${hitsThisLesson} / ${lesson.passNeed}`;
