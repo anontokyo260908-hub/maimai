@@ -141,10 +141,34 @@ const MenuFX = (function () {
   // -------------------------------------------------------------------------
   // 音频：轻量合成器
   // -------------------------------------------------------------------------
-  // 不共用 game.js 的 audioCtx：首页只是氛围音，音量、链路都单独走，
-  // 免得和游戏音效互相影响（进游戏后这份会自己静音）。
+  // 音频
+  //
+  // 用独立的 AudioContext，但【音量跟游戏的音效旋钮联动】。
+  // 为什么独立：首页还没进游戏，game.js 的 audioCtx 可能还没创建；
+  //   而且首页音是氛围音，链路和游戏的音效总线分开更干净。
+  // 为什么联动：用户希望「一个旋钮管所有音效」，不想为了首页再找一个设置。
+  // -------------------------------------------------------------------------
   let actx = null;
   let agate = null;
+
+  // 首页音的基准音量。乘上 settings.sfxVolume 之后才是实际音量。
+  // 0.55 是「音效拉满时首页也够响」的刻度 —— 之前写死 0.16 太小声了。
+  const HOME_BASE_GAIN = 0.55;
+
+  /** 从 game.js 的设置里读音效音量（读不到就按 0.85 兜底） */
+  function sfxVolume() {
+    try {
+      if (typeof settings !== 'undefined' && settings && typeof settings.sfxVolume === 'number') {
+        return Math.max(0, Math.min(1, settings.sfxVolume));
+      }
+    } catch (e) { /* settings 还没准备好 */ }
+    return 0.85;
+  }
+
+  /** 当前应该用的总增益 */
+  function homeGain() {
+    return HOME_BASE_GAIN * sfxVolume();
+  }
 
   function ensureAudio() {
     if (actx) {
@@ -155,9 +179,8 @@ const MenuFX = (function () {
       const Ctx = window.AudioContext || window.webkitAudioContext;
       if (!Ctx) return false;
       actx = new Ctx();
-      // 总输出压得很低：这是背景氛围，不该盖过用户自己的音乐
       agate = actx.createGain();
-      agate.gain.value = 0.16;
+      agate.gain.value = homeGain();
       agate.connect(actx.destination);
       if (actx.state === 'suspended') actx.resume().catch(function () {});
       audioReady = true;
@@ -165,6 +188,29 @@ const MenuFX = (function () {
     } catch (e) {
       audioReady = false;
       return false;
+    }
+  }
+
+  /**
+   * 音效旋钮动了之后调这个，让首页音量立刻跟上。
+   *
+   * 由 game.js 的音效滑块 onChange 调用（见 bindSettingsUI）。
+   * 也兼容每帧轮询：loop 里发现设置变了会自动同步，见 syncVolume。
+   */
+  function applyVolume() {
+    if (!actx || !agate) return;
+    try {
+      agate.gain.setTargetAtTime(homeGain(), actx.currentTime, 0.02);
+    } catch (e) {}
+  }
+
+  // 记录上次同步的旋钮值，变化时才写 gain（避免每帧都调 setTargetAtTime）
+  let _lastVol = -1;
+  function syncVolume() {
+    const v = sfxVolume();
+    if (v !== _lastVol) {
+      _lastVol = v;
+      applyVolume();
     }
   }
 
@@ -227,13 +273,14 @@ const MenuFX = (function () {
 
   /** 停止所有首页音（离开首页时调） */
   function silence() {
-    if (actx && actx.state === 'running') {
-      // 把 gate 拉到 0 再恢复，避免残留长音
+    if (actx && actx.state === 'running' && agate) {
+      // 把 gate 拉到 0 再恢复，避免残留长音。
+      // 恢复时用 homeGain()（跟音效旋钮走），不是写死的数值。
       try {
         agate.gain.cancelScheduledValues(actx.currentTime);
         agate.gain.setTargetAtTime(0, actx.currentTime, 0.02);
         setTimeout(function () {
-          if (agate) agate.gain.setTargetAtTime(0.16, actx.currentTime, 0.05);
+          if (agate && actx) agate.gain.setTargetAtTime(homeGain(), actx.currentTime, 0.05);
         }, 180);
       } catch (e) {}
     }
@@ -263,31 +310,51 @@ const MenuFX = (function () {
   }
 
   /**
-   * 屏幕 y → 音高。
+   * 屏幕 y → 音高。全音域，不再裁剪。
    *
    * 以【中央 C】为原点，向上每半个线距 +1 半音，向下 -1 半音。
    * 中央 C 落在两段谱之间那条「加线」上（屏幕正中间），
    * 所以手放在正中间就是 C4 —— 符合「默认中央 C 开始」。
    *
-   * 算出半音数之后吸附到 C 大调音阶：
-   *   否则连续扫过去会得到一堆升号（A#4、G#5），既不好听也不好看。
-   *   吸附之后相邻位置是 do re mi fa sol la si，上下滑就像弹音阶。
+   * 音域：手从屏幕最上移到最下，覆盖 MIDI 0~127（钢琴全部 88 键，
+   * 加上两端极少用到的扩展音）。为此 STEP_PX 是按「屏幕高度能装下
+   * 整个音域」反推出来的，不再是固定的 LINE_GAP/2。
+   *
+   * 吸附到 C 大调：否则连续扫过去会得到一堆升号（A#4、G#5），
+   * 既不好听也不好看。吸附后上下滑就是 do re mi fa sol la si。
    */
   function yToPitch(y) {
     const splitY = H * STAFF_SPLIT;
-    const step = LINE_GAP / 2;         // 一个「线或间」的高度
+    const step = pitchStepPx();        // 一个半音对应多少像素
 
-    // 主用：以中央 C 为原点的连续半音
     const rawSemis = Math.round((splitY - y) / step);
-    // 吸附到 C 大调：先找到最近的调内音
     const midi = clampMidi(snapToCMajor(MIDI_CENTER_C + rawSemis * SEMITONES_PER_STEP));
 
     return {
       midi,
       staff: y <= splitY ? 'treble' : 'bass',
-      // steps 保留原始（未吸附）的值，画高亮线时用，避免吸附后跳线
       steps: rawSemis,
     };
+  }
+
+  /**
+   * 一个「半音步」在屏幕上占多少像素。
+   *
+   * 要求：从屏幕最上到最下正好覆盖整个 MIDI 音域（0~127）。
+   * 这样才能做到「不限音域、往两边扩张到所有音符」。
+   *
+   * 屏幕中心是 C4（MIDI 60），所以：
+   *   往上需要 60 个半音的空间，往下需要 127-60 = 67 个
+   * 取较大的那一边反推步长，保证两端都能到达。
+   */
+  function pitchStepPx() {
+    const splitY = H * STAFF_SPLIT;
+    const upPx = splitY;                 // 中心到屏幕顶部
+    const downPx = H - splitY;           // 中心到屏幕底部
+    const upSemis = 60;                  // C4 → MIDI 0
+    const downSemis = 127 - 60;          // C4 → MIDI 127
+    // 取更紧的一侧（像素少的）来决定步长，两端都放得下
+    return Math.min(upPx / upSemis, downPx / downSemis);
   }
 
   /** 把任意 MIDI 吸附到最近的 C 大调音（含八度内 7 个音） */
@@ -309,7 +376,9 @@ const MenuFX = (function () {
   }
 
   function clampMidi(m) {
-    return Math.max(36, Math.min(84, m));   // C2 ~ C6
+    // MIDI 全音域。钢琴 88 键是 A0(21)~C8(108)，这里放开到 0~127
+    // 覆盖所有可能的音符，不做人为裁剪。
+    return Math.max(0, Math.min(127, m));
   }
 
   // -------------------------------------------------------------------------
@@ -679,13 +748,9 @@ const MenuFX = (function () {
     // ---- 当前音高：在手的高度画一条横向指示线 + 音名 ----
     if (handPitch) {
       const splitY = H * STAFF_SPLIT;
-      const isTreble = handPitch.staff === 'treble';
-      const baseY = isTreble ? lineYAt(true, 0) : lineYAt(false, 0);
-      const step = LINE_GAP / 2;
-      // 抓住的那个「线/间」的 y
-      const snapY = isTreble
-        ? baseY - handPitch.steps * step
-        : baseY + handPitch.steps * step;
+      const step = pitchStepPx();
+      // 吸附到的那个半音位置（steps 是以中央 C 为原点的半音数）
+      const snapY = splitY - handPitch.steps * step;
 
       ctx.strokeStyle = 'rgba(' + col + ', 0.45)';
       ctx.lineWidth = 1.4;
@@ -877,6 +942,9 @@ const MenuFX = (function () {
     lastT = now;
     phase += dt * 0.001;
 
+    // 音量跟着设置里的音效旋钮走：用户拧滑块时这里自动跟上。
+    syncVolume();
+
     stepGesture(dt);
     decayGrid();
     injectHand(hand);
@@ -937,7 +1005,7 @@ const MenuFX = (function () {
   }
 
   return {
-    init, stop, setHands, renderStatus, silence,
+    init, stop, setHands, renderStatus, silence, applyVolume,
     /** 调试用：手动推进一帧（测试音高映射时不依赖 rAF） */
     __tick(dt) {
       stepGesture(dt || 16.7);

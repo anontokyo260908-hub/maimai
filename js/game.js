@@ -4549,6 +4549,9 @@ function bindSettingsUI() {
       if (sfxValue) sfxValue.textContent = sfxSlider.value + '%';
       ensureSounds();     // 可能还没创建，先确保存在
       applyVolumes();
+      // 首页那个五线谱的氛围音也用同一个旋钮，
+      // 拧滑块时立刻生效（不用等下一帧轮询）。
+      if (typeof MenuFX !== 'undefined' && MenuFX.applyVolume) MenuFX.applyVolume();
       saveSettings();
     });
     // 松手时试听一下，方便调音量
