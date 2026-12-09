@@ -152,10 +152,19 @@ const Tutorial = (function () {
       ],
       passNeed: 4,
       pattern: [
+        // 只放在 B 区（内圈那 8 个六边形格子）。
+        //
+        // 内屏的格子形状并不统一：B 区是六边形，D 区（四角）和 E 区（四边）
+        // 是方块。方块格子比六边形显眼得多，教程里混着出会让玩家以为
+        // 「触摸还分两种形状」，反而不好认。所以统一用六边形。
+        //
+        // 角度（B 区按顺时针，1=正上）：3=右、5=下、7=左、1=上 ——
+        // 走一圈「右 → 下 → 左 → 上」，两次落在右手边、两次落在左手边，
+        // 站位不用挪。
         { beat: FIRST_NOTE_BEAT + 0,  type: 'touch', zone: 'B', zi: 3, angle: BTN_RIGHT },
-        { beat: FIRST_NOTE_BEAT + 4,  type: 'touch', zone: 'C', zi: 1, angle: BTN_LEFT },
+        { beat: FIRST_NOTE_BEAT + 4,  type: 'touch', zone: 'B', zi: 5, angle: BTN_LEFT },
         { beat: FIRST_NOTE_BEAT + 8,  type: 'touch', zone: 'B', zi: 7, angle: BTN_RIGHT },
-        { beat: FIRST_NOTE_BEAT + 12, type: 'touch', zone: 'E', zi: 1, angle: BTN_LEFT },
+        { beat: FIRST_NOTE_BEAT + 12, type: 'touch', zone: 'B', zi: 1, angle: BTN_LEFT },
       ],
     },
   ];
@@ -340,7 +349,12 @@ const Tutorial = (function () {
 
   function complete() {
     finished = true;
-    active = false;
+    // 这里【不要】把 active 设为 false。
+    //
+    // isTutorialMode() 判的就是 active：一旦置 false，渲染下一帧就切回正式游玩
+    // （曲绘背景 + 圆盘曲绘 + 歌曲结束检查），玩家点完最后一课会看到画面「跳」一下。
+    // 教程结束卡片要留在教程场景里，所以 active 交给 exit() 去关。
+    // update() / drawDemo() 都会因为 resultShown 提前返回，不会继续推进课程。
     chartNotes = [];
     notes = [];
     chartNeedsReload = true;
