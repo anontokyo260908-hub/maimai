@@ -384,36 +384,60 @@ const MenuFX = (function () {
   // -------------------------------------------------------------------------
   // 造谱线 / 粒子
   // -------------------------------------------------------------------------
+  /**
+   * 谱线 = 每一个可发声的半音都有一条线。
+   *
+   * 之前是固定 10 条（高音谱 5 + 低音谱 5），跟实际音域完全脱节 ——
+   * 手滑到某个音，画面上根本没有对应的线，看起来「线没跟上」。
+   *
+   * 现在按 MIDI 0~127 逐半音铺线：手在哪，那条线就在哪，一定对得上。
+   * 但 128 条线全画出来会糊成一片，所以只画【一个八度内】的 C 大调音级
+   * （C D E F G A B，7 条），加上两端的八度记号 —— 视觉上是完整的
+   * 五线谱网格，又不会密到看不清。
+   *
+   * 每条线记住自己的 midi，绘制时按「手离这个音多近」决定亮度。
+   */
   function resetScene() {
     lines = [];
-    for (let treble = 0; treble < 2; treble++) {
-      for (let i = 0; i < STAFF_LINES; i++) {
-        const t = i / (STAFF_LINES - 1);
-        lines.push({
-          treble: treble === 1,
-          staffIdx: i,
-          y0: lineYAt(treble === 1, i),
-          // 中间的线起伏大一点，像一片被推开的浪
-          amp: WAVE_AMP * (0.45 + 0.55 * Math.sin(t * Math.PI)),
-          k: rand(0.0038, 0.0060),
-          w: rand(0.45, 0.85) * (treble ? 1 : -1),
-          ph: rand(0, Math.PI * 2),
-          // 蓝眼泪：越靠中间越亮
-          lum: 0.35 + 0.65 * Math.sin(t * Math.PI),
-        });
-      }
+    const step = pitchStepPx();
+
+    // 铺满屏幕能显示的每一个 C 大调音（每 12 个半音一个八度，取 7 个调内音）
+    const splitY = H * STAFF_SPLIT;
+    // 屏幕顶部对应的大致 midi
+    const topMidi = MIDI_CENTER_C + Math.ceil((splitY / step) / 1);
+    const botMidi = MIDI_CENTER_C - Math.ceil((H - splitY) / step);
+
+    for (let midi = botMidi; midi <= topMidi; midi++) {
+      const pc = ((midi % 12) + 12) % 12;
+      if (C_MAJOR.indexOf(pc) === -1) continue;   // 只画调内音
+      const y0 = splitY - (midi - MIDI_CENTER_C) * step;
+      if (y0 < -40 || y0 > H + 40) continue;
+
+      const isC = pc === 0;
+      lines.push({
+        midi,
+        y0,
+        // 中途的线（C）画得粗一点、亮一点，像谱表的「主刻度」
+        isC,
+        // 潮汐起伏：幅度按位置微调，让整片看起来是水而不是尺子
+        amp: WAVE_AMP * (0.35 + 0.65 * Math.sin(((y0 / H)) * Math.PI)),
+        k: rand(0.0035, 0.0058),
+        w: rand(0.42, 0.80) * (y0 < splitY ? 1 : -1),
+        ph: rand(0, Math.PI * 2),
+        hue: isC ? HUE_C : (y0 < splitY ? HUE_TREBLE : HUE_BASS),
+      });
     }
 
     sparks = [];
     for (let i = 0; i < SPARKS; i++) {
       sparks.push({
-        li: Math.floor(rand(0, lines.length)),
+        li: Math.floor(rand(0, Math.max(1, lines.length))),
         s: rand(0, 1),
         v: rand(0.008, 0.030),
-        jitter: rand(-3.0, 3.0),
+        jitter: rand(-2.4, 2.4),
         size: rand(0.9, 2.3),
         bright: rand(0.45, 1.0),
-        hueJit: rand(-14, 14),
+        hueJit: rand(-12, 12),
       });
     }
   }
@@ -571,16 +595,22 @@ const MenuFX = (function () {
   // -------------------------------------------------------------------------
   const HUE_TREBLE = 196;    // 高音谱：青蓝（蓝眼泪的主色）
   const HUE_BASS = 258;      // 低音谱：蓝紫
+  const HUE_C = 178;         // 每个 C（八度主音）：偏青绿，作为「主刻度」
 
   function draw() {
     ctx.clearRect(0, 0, W, H);
     ctx.globalCompositeOperation = 'lighter';
     ctx.lineCap = 'round';
 
-    // ---- ① 谱线（潮汐形状）----
+    // ---- ① 谱线（每个 C 大调音级一条，潮汐形状）----
+    //
+    // 亮度按「离当前音高多远」决定：
+    //   手正对着的那条线 → 全亮 + 加粗（这是「音符所在的线」）
+    //   相邻一两个半音的线 → 微亮
+    //   其余 → 很淡，只是谱表的底纹
+    const step = pitchStepPx();
     for (let li = 0; li < lines.length; li++) {
       const ln = lines[li];
-      const hue = ln.treble ? HUE_TREBLE : HUE_BASS;
 
       const path = new Path2D();
       let prevX = -60, prevY = lineY(ln, prevX);
@@ -597,34 +627,28 @@ const MenuFX = (function () {
         prevX = xx; prevY = y;
       }
 
-      // 主线：细、偏暗，是「五线谱」的骨架
-      ctx.strokeStyle = 'hsla(' + hue + ', 90%, 62%, ' + (0.20 + 0.26 * ln.lum).toFixed(3) + ')';
-      ctx.lineWidth = 1.15;
-      ctx.stroke(path);
+      // 离当前音的半音距离
+      const semis = handPitch ? Math.abs(ln.midi - handPitch.midi) : 99;
+      // 0 → 1.0, 1~2 → 0.45, 其余 → 0.12
+      const closeness = semis === 0 ? 1 : (semis <= 2 ? 0.45 : 0);
 
-      // 靠近手的那条线额外提亮 —— 让「当前音高」一眼可辨
-      if (handPitch && handPitch.staff === (ln.treble ? 'treble' : 'bass')) {
-        const targetIdx = Math.round(
-          (ln.treble ? (lineYAt(true, 0) - hand.y) : (hand.y - lineYAt(false, 0))) / LINE_GAP
-        );
-        if (Math.abs(targetIdx - ln.staffIdx) < 0.5) {
-          ctx.strokeStyle = 'hsla(' + hue + ', 100%, 78%, 0.55)';
-          ctx.lineWidth = 2.2;
-          ctx.stroke(path);
-        }
-      }
+      const baseA = ln.isC ? 0.26 : 0.13;          // C 线（八度主音）更明显
+      const alpha = baseA + closeness * 0.70;
+      const width = (ln.isC ? 1.5 : 1.0) + closeness * 2.4;
+
+      ctx.strokeStyle = 'hsla(' + ln.hue + ', 92%, ' +
+        (62 + closeness * 22) + '%, ' + alpha.toFixed(3) + ')';
+      ctx.lineWidth = width;
+      ctx.stroke(path);
     }
 
-    // ---- ② 中央 C 加线（两段谱中间那条短线）----
-    drawMiddleC();
-
-    // ---- ③ 谱号 ----
-    drawClefs();
-
-    // ---- ④ 蓝眼泪粒子 ----
+    // ---- ② 蓝眼泪粒子（只在「有音符的线」附近聚成光带）----
     drawSparks();
 
-    // ---- ⑤ 手：光晕 + 当前音高提示 ----
+    // ---- ③ 当前音高的光效（单音 / 和弦 / 颤音 各一套）----
+    drawPitchGlyph();
+
+    // ---- ④ 手：光晕 ----
     drawHandAura();
 
     // ---- ⑥ 暗角 ----
@@ -642,23 +666,165 @@ const MenuFX = (function () {
     }
   }
 
-  /** 两段谱中间的中央 C 加线 */
-  function drawMiddleC() {
+  /**
+   * 当前音高的光效 —— 三种模式三种画法。
+   *
+   *   单音（张开）：音符所在的线上，粒子向手的位置聚成一团光
+   *   和弦（捏合）：3 个音符的光点绕着手转圈
+   *   颤音（手指）：单个音符的光点变大变小（呼吸）
+   *
+   * 这一层是「正在发声」的视觉反馈，比泛泛的谱线亮很多，
+   * 所以看起来是「音符在那条线上亮了」，而不是一堆光纤。
+   */
+  function drawPitchGlyph() {
+    if (!hand || !handPitch) return;
+
+    const t = performance.now() / 1000;
+    const step = pitchStepPx();
     const splitY = H * STAFF_SPLIT;
-    const cx = W * 0.5;
-    const len = 62;
+    const snapY = splitY - handPitch.steps * step;
 
+    // 当前音所在的线（tone 是吸附后的音，用它的 y）
+    const toneY = splitY - (handPitch.midi - MIDI_CENTER_C) * step;
+
+    // 三种模式的主色。
+    // 饱和度打到 100%、亮度 84%，是为了盖过底下那层青色谱线 ——
+    // 之前用 78% 亮度，混色后看不出是金色还是粉色。
+    const isChord = modeSign === 'chord';
+    const isTrem = modeSign === 'tremolo';
+    const hue = isChord ? 44 : (isTrem ? 320 : 190);
+
+    ctx.save();
     ctx.globalCompositeOperation = 'lighter';
-    // 手在中央 C 附近时这条线会亮
-    const near = handPitch && Math.abs(handPitch.midi - MIDI_CENTER_C) < 2;
-    const a = near ? 0.55 : 0.22;
 
-    ctx.strokeStyle = 'hsla(210, 95%, 74%, ' + a + ')';
-    ctx.lineWidth = near ? 2.0 : 1.2;
-    ctx.beginPath();
-    ctx.moveTo(cx - len / 2, splitY);
-    ctx.lineTo(cx + len / 2, splitY);
-    ctx.stroke();
+    // ===================== 单音：粒子聚在线上的手附近 =====================
+    if (!isChord && !isTrem) {
+      // 沿着这条线，在手周围撒一圈会呼吸的光点
+      const N = 26;
+      // 伪随机：把 sin*大数 的整数部分去掉，取其小数部分。
+      // 必须用 fract() 而不是 % 1 —— JS 的 % 对负数返回负数，
+      // 会让 rnd 落到 (-1,0)，进而算出负半径，canvas 直接抛 IndexSizeError。
+      const fract = function (x) { return x - Math.floor(x); };
+      for (let i = 0; i < N; i++) {
+        const seed = i * 12.9898;
+        const rnd = fract(Math.sin(seed) * 43758.5453);
+        const rnd2 = fract(Math.sin(seed + 7.7) * 43758.5453);
+        const spread = 150 * rnd;                  // 横向散开
+        const dir = rnd2 > 0.5 ? 1 : -1;
+        const px = hand.x + spread * dir;
+        // 吸附在这条线上（微弱上下浮动）
+        const py = toneY + Math.sin(t * 2 + i) * 2.2;
+
+        // 离手越近越亮
+        const d = Math.abs(px - hand.x);
+        const a = Math.max(0, 1 - d / 150) * 0.75;
+        if (a <= 0.02) continue;
+
+        const r = 1.2 + 1.8 * rnd;
+        ctx.fillStyle = 'hsla(' + hue + ', 100%, 78%, ' + a.toFixed(3) + ')';
+        ctx.beginPath();
+        ctx.arc(px, py, Math.max(0.2, r), 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // 线上再加一道亮带（手正下方那一段）
+      const g = ctx.createLinearGradient(hand.x - 170, 0, hand.x + 170, 0);
+      g.addColorStop(0, 'hsla(' + hue + ', 100%, 70%, 0)');
+      g.addColorStop(0.5, 'hsla(' + hue + ', 100%, 82%, 0.55)');
+      g.addColorStop(1, 'hsla(' + hue + ', 100%, 70%, 0)');
+      ctx.strokeStyle = g;
+      ctx.lineWidth = 3.2;
+      ctx.beginPath();
+      ctx.moveTo(hand.x - 170, toneY);
+      ctx.lineTo(hand.x + 170, toneY);
+      ctx.stroke();
+    }
+
+    // ===================== 和弦：3 个音绕手指转圈 =====================
+    if (isChord) {
+      const orbitR = 62 + 8 * Math.sin(t * 1.6);
+      // 三个音的间隔：0 / +4 / +7 半音，按音高差决定半径差（视觉上分层）
+      const offsets = [0, 4, 7];
+      for (let k = 0; k < 3; k++) {
+        const a = orbitAngle * 1.5 + k * (Math.PI * 2 / 3);
+        const r = orbitR + k * 11;                  // 每个音一圈，半径略不同
+        const px = hand.x + Math.cos(a) * r;
+        const py = hand.y + Math.sin(a) * r * 0.55; // 压扁成椭圆，像环绕立体
+
+        // 光点本体（比之前大一圈，才压得住底下的谱线）
+        const size = 9 + 3 * Math.sin(t * 4 + k);
+        ctx.fillStyle = 'hsla(' + hue + ', 100%, 88%, 0.98)';
+        ctx.beginPath();
+        ctx.arc(px, py, size, 0, Math.PI * 2);
+        ctx.fill();
+
+        // 外圈光晕
+        const gg = ctx.createRadialGradient(px, py, 0, px, py, size * 5);
+        gg.addColorStop(0, 'hsla(' + hue + ', 100%, 78%, 0.55)');
+        gg.addColorStop(1, 'hsla(' + hue + ', 100%, 78%, 0)');
+        ctx.fillStyle = gg;
+        ctx.beginPath();
+        ctx.arc(px, py, size * 5, 0, Math.PI * 2);
+        ctx.fill();
+
+        // 从光点到手的细连线，强化「绕着手指转」
+        ctx.strokeStyle = 'hsla(' + hue + ', 100%, 76%, 0.30)';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(hand.x, hand.y);
+        ctx.lineTo(px, py);
+        ctx.stroke();
+      }
+
+      // 环绕轨道本身也画一道，明确「在转」
+      ctx.strokeStyle = 'hsla(' + hue + ', 100%, 70%, 0.22)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.ellipse(hand.x, hand.y, orbitR + 11, (orbitR + 11) * 0.55, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // ===================== 颤音：单个音符变大变小 =====================
+    if (isTrem) {
+      // 呼吸：1.0 ~ 2.3 倍
+      const breath = 1 + 1.3 * (0.5 + 0.5 * Math.sin(t * 15.4));
+      const baseR = 11;
+      const r = baseR * breath;
+
+      // 位置在音的线上、手的正下方 —— 不是手的位置，
+      // 这样看起来是「那个音在跳动」，而不是手在发光
+      const px = hand.x;
+      const py = toneY;
+
+      // 核心（基准半径调大到 11，呼吸幅度 1~2.3 倍，比之前明显得多）
+      ctx.fillStyle = 'hsla(' + hue + ', 100%, 86%, 0.97)';
+      ctx.beginPath();
+      ctx.arc(px, py, Math.max(0.5, r), 0, Math.PI * 2);
+      ctx.fill();
+
+      // 光晕（跟着一起胀缩）
+      const gg = ctx.createRadialGradient(px, py, 0, px, py, Math.max(1, r * 3.4));
+      gg.addColorStop(0, 'hsla(' + hue + ', 100%, 80%, 0.62)');
+      gg.addColorStop(1, 'hsla(' + hue + ', 100%, 80%, 0)');
+      ctx.fillStyle = gg;
+      ctx.beginPath();
+      ctx.arc(px, py, Math.max(1, r * 3.4), 0, Math.PI * 2);
+      ctx.fill();
+
+      // 两道扩散环，跟着呼吸节拍往外推
+      for (let k = 0; k < 2; k++) {
+        // ((x % 1) + 1) % 1：JS 的 % 对负数返回负值，
+        // 直接拿去做半径会得到负数，canvas 会抛 IndexSizeError。
+        const ph = (((t * 2.2 + k * 0.5) % 1) + 1) % 1;
+        ctx.strokeStyle = 'hsla(' + hue + ', 100%, 76%, ' + (0.42 * (1 - ph)).toFixed(3) + ')';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(px, py, Math.max(0.1, r + ph * 34), 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+
+    ctx.restore();
   }
 
   /** 左右两端画谱号（高音谱号 𝄞 / 低音谱号 𝄢） */
@@ -689,7 +855,18 @@ const MenuFX = (function () {
     ctx.globalCompositeOperation = 'lighter';
   }
 
+  /**
+   * 蓝眼泪粒子。
+   *
+   * 和之前不同：不再均匀铺在每条线上（那样看起来是一堆平行的光纤），
+   * 而是**集中在当前音所在的那条线附近** —— 粒子被「正在响的音」吸过去，
+   * 形成一条流动的光带。其余线只有极少量粒子，保持淡淡的海水质感。
+   */
   function drawSparks() {
+    const step = pitchStepPx();
+    const splitY = H * STAFF_SPLIT;
+    const toneY = handPitch ? splitY - (handPitch.midi - MIDI_CENTER_C) * step : -9999;
+
     for (let i = 0; i < sparks.length; i++) {
       const sp = sparks[i];
       const ln = lines[sp.li];
@@ -705,17 +882,23 @@ const MenuFX = (function () {
       let xx = x;
       if (g) { xx += g.x * 1.1; y += g.y * 1.1; }
 
-      // 拖尾沿切线 —— 谱线是波浪，粒子跟着线走
+      // 拖尾沿切线
       const slope = lineSlope(ln, x);
-      const len = (5 + sp.size * 3.4);
+      const len = (4 + sp.size * 3.0);
       const inv = 1 / Math.hypot(1, slope);
       const tx = -len * inv;
       const ty = -len * slope * inv;
 
-      const hue = (ln.treble ? HUE_TREBLE : HUE_BASS) + sp.hueJit;
-      ctx.strokeStyle = 'hsla(' + hue + ', 100%, 76%, ' +
-        (0.30 + 0.45 * sp.bright * ln.lum).toFixed(3) + ')';
-      ctx.lineWidth = 1.2;
+      // ---- 亮度：越靠近「正在响的那条线」越亮 ----
+      const distToTone = Math.abs(ln.y0 - toneY);
+      const hot = distToTone < 20 ? 1 : (distToTone < 80 ? 0.35 : 0.10);
+
+      const a = (0.10 + 0.62 * hot) * sp.bright;
+      if (a < 0.03) continue;
+
+      const hue = ln.hue + sp.hueJit;
+      ctx.strokeStyle = 'hsla(' + hue + ', 100%, 78%, ' + a.toFixed(3) + ')';
+      ctx.lineWidth = 1.0 + hot * 1.1;
       ctx.beginPath();
       ctx.moveTo(xx, y);
       ctx.lineTo(xx + tx, y + ty);
@@ -745,29 +928,20 @@ const MenuFX = (function () {
     ctx.arc(hand.x, hand.y, R, 0, Math.PI * 2);
     ctx.fill();
 
-    // ---- 当前音高：在手的高度画一条横向指示线 + 音名 ----
+    // ---- 音名显示 ----
+    // 具体的「音符光效」由 drawPitchGlyph 负责（线上聚集 / 绕指旋转 / 呼吸），
+    // 这里只画一个小小的音名标签，避免和那层打架。
     if (handPitch) {
       const splitY = H * STAFF_SPLIT;
       const step = pitchStepPx();
-      // 吸附到的那个半音位置（steps 是以中央 C 为原点的半音数）
       const snapY = splitY - handPitch.steps * step;
 
-      ctx.strokeStyle = 'rgba(' + col + ', 0.45)';
-      ctx.lineWidth = 1.4;
-      ctx.setLineDash([6, 6]);
-      ctx.beginPath();
-      ctx.moveTo(hand.x - 130, snapY);
-      ctx.lineTo(hand.x + 130, snapY);
-      ctx.stroke();
-      ctx.setLineDash([]);
-
-      // 音名
       ctx.globalCompositeOperation = 'source-over';
-      ctx.font = '600 16px ui-monospace, Menlo, Consolas, monospace';
+      ctx.font = '600 15px ui-monospace, Menlo, Consolas, monospace';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'bottom';
-      ctx.fillStyle = 'rgba(' + col + ', 0.85)';
-      ctx.fillText(midiToName(handPitch.midi), hand.x, snapY - 8);
+      ctx.fillStyle = 'rgba(' + col + ', 0.80)';
+      ctx.fillText(midiToName(handPitch.midi), hand.x, snapY - 10);
       ctx.globalCompositeOperation = 'lighter';
     }
 
@@ -1030,6 +1204,9 @@ const MenuFX = (function () {
         chordRoot,
         mode: modeSign,
         audioReady,
+        // 谱线概况（调试用）：每条线对应一个半音
+        lineCount: lines.length,
+        lineMidis: lines.map(function (l) { return l.midi; }),
         // 最近发声记录（调试用）：[{ midi, at }]
         notes: _noteLog.slice(-24).map(function (x) {
           return { midi: x.midi, name: midiToName(x.midi), at: Math.round(x.at) };
