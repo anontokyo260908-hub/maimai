@@ -20,6 +20,9 @@
 
   <!-- 开始菜单 -->
   <section id="menu">
+    <!-- 粒子糅合动效：只在首页显示，所有内容之上但不可点 -->
+    <canvas id="menu-fx"></canvas>
+
     <h1>maimai手势音乐游戏</h1>
     <p class="sub">Maimai Gesture Rhythm Game</p>
     <ul class="menu-rules">
@@ -34,6 +37,9 @@
       <button id="btn-settings">设置</button>
       <button id="btn-start">开始游戏</button>
     </div>
+
+    <!-- 加载进度 + 手势可用性提示 -->
+    <div id="menu-status"></div>
   </section>
 
   <!-- 选曲（开始游戏前） -->
@@ -296,6 +302,7 @@
   <script src="js/background.js"></script>
   <script src="js/effects.js"></script>
   <script src="js/align.js"></script>
+  <script src="js/menu-fx.js"></script>
   <script src="js/tutorial.js"></script>
   <script src="js/main.js"></script>
   <script src="js/game.js"></script>

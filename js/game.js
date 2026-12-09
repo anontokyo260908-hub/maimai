@@ -970,6 +970,9 @@ function drawFrame() {
     // 校准阶段也要识别手 + 画标识。
     // 否则玩家在校准器里捏合时完全看不到反馈，等于盲操作。
     updateHands();
+    // 首页：把手的位置喂给粒子特效，用来做按钮悬停。
+    // 只在菜单可见时才有意义，MenuFX 自己会判断。
+    if (typeof MenuFX !== 'undefined') MenuFX.setHands(hands);
     drawCalibrationHands();
     updateCalibration();
     return;

@@ -211,6 +211,135 @@ input {
   box-shadow: 0 0 8px var(--cyan-soft);
 }
 
+/* 粒子糅合动效画布：铺满首页，压在所有文字内容之上但不可点 */
+#menu-fx {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  z-index: 1;
+  pointer-events: none;
+  /* 粒子用加色混合绘制，稍微模糊一点让光晕更柔 */
+  filter: blur(0.4px);
+}
+
+/* 首页文字内容要压在粒子之上 */
+#menu > h1,
+#menu > .sub,
+#menu > .menu-rules,
+#menu > .menu-buttons,
+#menu > #menu-status {
+  position: relative;
+  z-index: 2;
+}
+
+/* 按钮本身给一点暗底，粒子在背后时不至于看不清字 */
+#menu .menu-buttons button {
+  backdrop-filter: blur(3px);
+  background: rgba(11, 11, 20, 0.42);
+}
+
+/* 手势悬停：手掌停在这个按钮上时的状态 */
+#menu .menu-buttons button.hand-hover {
+  border-color: var(--hold);
+  color: var(--hold);
+  background: rgba(255, 213, 74, 0.14);
+  transform: scale(1.06);
+  box-shadow:
+    0 0 22px rgba(255, 213, 74, 0.5),
+    inset 0 0 26px -12px rgba(255, 213, 74, 0.7);
+  animation: handPulse 1.1s ease-in-out infinite;
+}
+
+@keyframes handPulse {
+  0%, 100% { box-shadow: 0 0 22px rgba(255, 213, 74, 0.5), inset 0 0 26px -12px rgba(255, 213, 74, 0.7); }
+  50% { box-shadow: 0 0 34px rgba(255, 213, 74, 0.75), inset 0 0 34px -10px rgba(255, 213, 74, 0.9); }
+}
+
+/* ---- 加载状态条 ---- */
+#menu-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 10px;
+  max-width: 560px;
+  margin-top: 10px;
+  padding: 10px 16px;
+  border-radius: 12px;
+  background: rgba(11, 11, 20, 0.5);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  backdrop-filter: blur(4px);
+}
+
+.ms-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 20px;
+  font-size: 11px;
+  letter-spacing: 1px;
+  color: var(--subtext);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  transition: color 0.2s ease, border-color 0.2s ease, background 0.2s ease;
+}
+
+.ms-pill i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+/* 未就绪：暗黄 + 呼吸，表示还在等 */
+.ms-pill.wait {
+  color: #a08a4a;
+}
+
+.ms-pill.wait i {
+  animation: msBlink 1s ease-in-out infinite;
+}
+
+@keyframes msBlink {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 1; }
+}
+
+/* 就绪：绿色 */
+.ms-pill.ok {
+  color: var(--good, #3ddc84);
+  background: rgba(61, 220, 132, 0.09);
+  border-color: rgba(61, 220, 132, 0.28);
+}
+
+.ms-hint {
+  flex-basis: 100%;
+  text-align: center;
+  font-size: 11px;
+  letter-spacing: 1px;
+  color: var(--subtext);
+  margin-top: 2px;
+}
+
+#menu-status.ready .ms-hint {
+  color: var(--cyan);
+}
+
+/* 窄屏：状态条收紧 */
+@media (max-width: 560px) {
+  #menu-status {
+    gap: 6px;
+    padding: 8px 12px;
+  }
+
+  .ms-hint {
+    font-size: 10px;
+  }
+}
+
 #menu .menu-buttons {
   display: flex;
   flex-wrap: wrap;
