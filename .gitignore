@@ -1,0 +1,10 @@
+# 不要让 Cloudflare Pages 把 .task 当成需要转译的文本资产
+# 这里只声明「这些后缀是静态二进制，原样发布」
+
+# Git 忽略
+node_modules/
+.DS_Store
+*.log
+
+# 探测/临时文件（本地验证用，不提交）
+_probe/

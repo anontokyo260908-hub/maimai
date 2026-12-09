@@ -404,12 +404,17 @@ const MenuFX = (function () {
     const songOk = safe(() => typeof songReady === 'function' && songReady(), false);
     const chartOk = safe(() => typeof chartNotes !== 'undefined' && chartNotes.length > 0, false);
     const camOk = safe(() => cameraReady === true, false);
-    const gestOk = safe(() => recognizer !== null && recognizer !== undefined, false);
+
+    // 手势这一项要区分「加载中 / 已就绪 / 失败」，并显示真实耗时。
+    // 模型有 8MB，玩家会盯着这里看，得让他知道还在动。
+    const g = safe(() => (typeof gestureLoadState === 'function'
+      ? gestureLoadState() : { state: 'idle', ms: 0 }), { state: 'idle', ms: 0 });
+
     return [
       { k: '音乐', ok: songOk },
       { k: '谱面', ok: chartOk },
       { k: '摄像头', ok: camOk },
-      { k: '手势', ok: gestOk },
+      { k: '手势', ok: g.state === 'ok', state: g.state, ms: g.ms },
     ];
   }
 
@@ -421,8 +426,20 @@ const MenuFX = (function () {
     const allOk = items.every(function (it) { return it.ok; });
 
     let html = items.map(function (it) {
-      return '<span class="ms-pill ' + (it.ok ? 'ok' : 'wait') + '">' +
-        '<i></i>' + it.k + (it.ok ? '' : ' …') +
+      // 手势加载中时把已耗时显示出来，玩家才知道还在动
+      let extra = '';
+      if (!it.ok) {
+        if (it.state === 'loading') {
+          extra = ' ' + (it.ms / 1000).toFixed(1) + 's';
+        } else if (it.state === 'fail') {
+          extra = ' 失败';
+        } else {
+          extra = ' …';
+        }
+      }
+      const cls = it.ok ? 'ok' : (it.state === 'fail' ? 'fail' : 'wait');
+      return '<span class="ms-pill ' + cls + '">' +
+        '<i></i>' + it.k + extra +
       '</span>';
     }).join('');
 

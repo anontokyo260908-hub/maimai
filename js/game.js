@@ -374,29 +374,50 @@ function saveSettings() {
 // ---------------------------------------------------------------------------
 // 手势引擎（MediaPipe Gesture Recognizer）
 // ---------------------------------------------------------------------------
+// 运行时和模型都【自托管】在同源目录下（vendor/ 和根目录的 .task），
+// 不走任何外部 CDN。这样在 Cloudflare Pages 上：
+//   · 全部同源 → 没有跨域、没有连接重置，也不会被墙
+//   · 走 Cloudflare 边缘缓存 → 别人第二次访问是秒开的
+//   · 版本锁定，不会被上游 CDN 改坏
 const MP_VERSION = "0.10.21";
-const MP_URLS = [
+// 路径要以【站点根】为基准，不能写相对路径：
+//   动态 import() 的说明符是相对【当前 JS 文件】解析的，
+//   game.js 在 js/ 下，写 './vendor/...' 会变成 /js/vendor/... → 404。
+//   这里用 window.location 拼绝对地址，放在哪个目录下都对。
+const MP_ROOT = new URL("vendor/mediapipe", document.baseURI).href.replace(/\/$/, "");
+
+// 自托管失败时的兜底 CDN（只在自托管真的读不到时才用）
+const MP_URLS_FALLBACK = [
   `https://registry.npmmirror.com/@mediapipe/tasks-vision/${MP_VERSION}/files`,
   `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VERSION}`,
 ];
-const MODEL_URLS = [
-  "gesture_recognizer.task",
-  "https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task",
-];
+
+// 本地模型永远优先；file:// 下读不了本地文件，才退回 Google 的地址。
+const MODEL_LOCAL = "gesture_recognizer.task";
+const MODEL_CDN = "https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task";
 
 /**
- * file:// 下本地 .task 文件会被 CORS 拦掉，直接把顺序换成 CDN 优先，
- * 省得先打印一串吓人的报错。
+ * 按优先级给出「运行时根目录」候选。
+ *   http(s) → 先用同源自托管，实在不行再回落到 CDN
+ *   file:// → 直接 CDN（本地文件会被 CORS 拦）
  */
+function mpRootUrls() {
+  if (isFileProtocol()) return MP_URLS_FALLBACK.slice();
+  return [MP_ROOT].concat(MP_URLS_FALLBACK);
+}
+
+/** 模型地址候选：本地优先，file:// 下反过来 */
 function modelUrls() {
-  if (isFileProtocol()) return MODEL_URLS.slice().reverse();
-  return MODEL_URLS;
+  if (isFileProtocol()) return [MODEL_CDN, MODEL_LOCAL];
+  return [MODEL_LOCAL, MODEL_CDN];
 }
 
 let video, recognizer = null, hands = [], lastVideoTime = -1;
 let lastPoseLog = 0;
 let recognizerLoading = false;   // 防重入：模型加载中就不要重复请求
 let recognizerFailed = false;    // 加载失败过，避免反复重试拖慢页面
+let recognizerStartedAt = 0;     // 开始加载的时刻（用于首页进度提示）
+let recognizerDoneAt = 0;        // 加载完成（成功或失败）的时刻
 
 // ---------------------------------------------------------------------------
 // 运行环境提示条
@@ -425,34 +446,50 @@ function checkRuntimeEnv() {
   }
 }
 
+/**
+ * 加载手势模型。
+ *
+ * 顺序经过实测优化：
+ *   ① 运行时：同源自托管优先（Cloudflare 上同源 + 边缘缓存，最快）
+ *   ② delegate：先 CPU 再 GPU。原来先 GPU，实测在无 GPU / 驱动不支持时
+ *      必失败一次，白白多花好几秒才回落 —— 而 CPU 本来就够快。
+ *   ③ 模型：本地 .task 优先（同源，0 额外延迟）
+ *
+ * 全程用 recognizerStartedAt / recognizerDoneAt 记录时间，
+ * 首页的状态条据此显示「加载中 2.3s」这样的真实进度。
+ */
 async function loadGestureRecognizer() {
   if (recognizer) return;
   if (recognizerLoading) return;      // 防重入
   if (recognizerFailed) return;       // 失败过就不再重试，避免反复卡顿
 
   recognizerLoading = true;
+  recognizerStartedAt = millis();
+  recognizerDoneAt = 0;
   console.log('[手势] 开始加载手势模型…');
 
   try {
-    for (const base of MP_URLS) {
+    for (const base of mpRootUrls()) {
       let vision, fileset;
       try {
-        vision = await import(`${base}/vision_bundle.mjs`);
+        vision = await import(/* @vite-ignore */ `${base}/vision_bundle.mjs`);
         fileset = await vision.FilesetResolver.forVisionTasks(`${base}/wasm`);
-        console.log('[手势] vision bundle 加载成功：', base);
+        console.log('[手势] 运行时加载成功：', base);
       } catch (e) {
-        console.warn('[手势] CDN 加载失败：', base, e);
+        console.warn('[手势] 运行时加载失败：', base, e);
         continue;
       }
       for (const model of modelUrls()) {
-        for (const delegate of ["GPU", "CPU"]) {
+        // CPU 优先：GPU delegate 在没有可用 GPU 时必失败，且失败很慢
+        for (const delegate of ["CPU", "GPU"]) {
           try {
             recognizer = await vision.GestureRecognizer.createFromOptions(fileset, {
               baseOptions: { modelAssetPath: model, delegate },
               runningMode: "VIDEO",
               numHands: 2,
             });
-            console.log('[手势] 模型加载成功：', model, 'delegate=', delegate);
+            const cost = ((millis() - recognizerStartedAt) / 1000).toFixed(1);
+            console.log('[手势] 模型加载成功：', model, 'delegate=', delegate, `（${cost}s）`);
             return;
           } catch (e) {
             console.warn('[手势] 模型创建失败：', model, delegate, e);
@@ -464,7 +501,20 @@ async function loadGestureRecognizer() {
     console.error('[手势] 手势模型加载全部失败！');
   } finally {
     recognizerLoading = false;
+    recognizerDoneAt = millis();
   }
+}
+
+/** 手势加载进度：给首页状态条用。{ state, ms } */
+function gestureLoadState() {
+  if (recognizer) {
+    return { state: 'ok', ms: recognizerDoneAt ? recognizerDoneAt - recognizerStartedAt : 0 };
+  }
+  if (recognizerLoading) {
+    return { state: 'loading', ms: millis() - recognizerStartedAt };
+  }
+  if (recognizerFailed) return { state: 'fail', ms: 0 };
+  return { state: 'idle', ms: 0 };
 }
 
 /**
@@ -741,6 +791,14 @@ function setup() {
   safeStep('加载谱面', () => { bootstrapChart(); });
   // 尽早申请摄像头权限：权限框会挂起主线程，必须挪到开局之前
   safeStep('预热摄像头', warmupCamera);
+
+  // 手势模型【在首页就开始加载】。
+  //
+  // 之前只在 startGame/startTutorial/校准里才触发，玩家在首页看到的
+  // 「手势」永远停在等待中，而点开始之后又要干等十几秒下 8MB 模型。
+  // 现在和摄像头一起在 setup 里启动，玩家读规则的时间正好用来下载。
+  // 这里不 await：setup 不能阻塞，p5 的 draw 要马上跑起来。
+  safeStep('预加载手势模型', () => { loadGestureRecognizer(); });
 
   // 音效延迟到用户第一次点击时再创建（见 ensureSounds），
   // 避免 file:// 或自动播放策略下在 setup 里创建 AudioContext 抛异常。

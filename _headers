@@ -1,0 +1,39 @@
+# Cloudflare Pages 配置
+# ---------------------------------------------------------------------------
+# .task / .wasm / .mjs 都需要正确的 MIME，否则浏览器要么不认模块，要么不认 wasm。
+# Pages 大多数类型认得出来，但这几个必须显式声明，避免边缘节点猜错。
+#
+# 缓存策略：
+#   · vendor/ 和 .task 是「永不变化的二进制」→ 强缓存一年 + immutable
+#     （文件名里带版本概念，升级时改路径就会自然失效）
+#   · html 要短缓存，否则改完页面用户看不到
+
+/*.task
+  Content-Type: application/octet-stream
+  Cache-Control: public, max-age=31536000, immutable
+
+/vendor/*
+  Cache-Control: public, max-age=31536000, immutable
+
+/vendor/mediapipe/wasm/*
+  Content-Type: application/wasm
+
+/vendor/mediapipe/*.mjs
+  Content-Type: text/javascript; charset=utf-8
+
+/*.wasm
+  Content-Type: application/wasm
+
+/index.html
+  Cache-Control: public, max-age=0, must-revalidate
+
+/*.html
+  Cache-Control: public, max-age=0, must-revalidate
+
+# JS 改得频繁，短缓存 + 重新验证
+/js/*
+  Cache-Control: public, max-age=0, must-revalidate
+
+# 曲绘和歌曲体积大、变化少，长缓存
+/assets/*
+  Cache-Control: public, max-age=604800
