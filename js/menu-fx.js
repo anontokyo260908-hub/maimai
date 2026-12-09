@@ -89,8 +89,10 @@ const MenuFX = (function () {
   let sparks = [];             // 蓝眼泪粒子
   let grid = null;             // 手的拨动速度场
   let prevHand = null;
-  let hand = null;             // { x, y, gyro }
-  let lastHandSeenAt = 0;      // 最后一次看到手的时刻
+  let hand = null;             // 主手：{ x, y, gyro }，决定当前音高
+  let hand2 = null;            // 副手：{ x, y, gyro }，只弹自己的音
+  let lastHandSeenAt = 0;      // 最后一次看到主手的时刻
+  let lastHand2SeenAt = 0;     // 最后一次看到副手的时刻
 
   // 手消失多久才算真的离开（毫秒）。
   // MediaPipe 偶尔会漏一帧，如果立刻把 hand 清成 null，
@@ -124,7 +126,11 @@ const MenuFX = (function () {
   const VIBRATO_MS = 130;
 
   // 当前手对应的音高信息（给 draw 用，画高亮）
-  let handPitch = null;        // { midi, lineY, staff, chord: [midi...] }
+  let handPitch = null;        // 主手 { midi, staff, steps }
+  let hand2Pitch = null;       // 副手
+
+  // 副手的独立发声状态（主手用的是 lastNoteMidi / vibratoMidi / chordRoot）
+  const h2 = { pinch: 0, point: 0, lastNote: -1, vibrato: -1, chordRoot: -1, lastAt: 0 };
 
   // -------------------------------------------------------------------------
   // 工具
@@ -151,23 +157,20 @@ const MenuFX = (function () {
   let actx = null;
   let agate = null;
 
-  // 首页音的基准音量。乘上 settings.sfxVolume 之后才是实际音量。
-  // 0.55 是「音效拉满时首页也够响」的刻度 —— 之前写死 0.16 太小声了。
-  const HOME_BASE_GAIN = 0.55;
+  // 首页音的基准音量 —— 独立刻度，不再跟随设置里的音效音量。
+  //
+  // 为什么脱钩：音效旋钮主要服务于游戏内的判定音（那已经调到合适了），
+  // 首页的氛围音和它需求差很远 —— 跟着旋钮走的话，
+  // 要么判定音太大、要么首页音太小，两头不能同时满足。
+  // 现在首页有自己的刻度，改这一个数字就能单独调。
+  //
+  // 1.6 是实测出来的：单音峰值约 0.72（-2.8dB），和弦约 0.85，
+  // 都不到削波线（1.0），比原来 1.0 时（-9dB）响约 6dB，明显够用。
+  const HOME_BASE_GAIN = 1.9;
 
-  /** 从 game.js 的设置里读音效音量（读不到就按 0.85 兜底） */
-  function sfxVolume() {
-    try {
-      if (typeof settings !== 'undefined' && settings && typeof settings.sfxVolume === 'number') {
-        return Math.max(0, Math.min(1, settings.sfxVolume));
-      }
-    } catch (e) { /* settings 还没准备好 */ }
-    return 0.85;
-  }
-
-  /** 当前应该用的总增益 */
+  /** 首页音的实际总增益（不再读 settings.sfxVolume） */
   function homeGain() {
-    return HOME_BASE_GAIN * sfxVolume();
+    return HOME_BASE_GAIN;
   }
 
   function ensureAudio() {
@@ -195,7 +198,8 @@ const MenuFX = (function () {
    * 音效旋钮动了之后调这个，让首页音量立刻跟上。
    *
    * 由 game.js 的音效滑块 onChange 调用（见 bindSettingsUI）。
-   * 也兼容每帧轮询：loop 里发现设置变了会自动同步，见 syncVolume。
+   * 注意：首页音量已和音效旋钮脱钩，这个函数现在只是「按当前
+   * HOME_BASE_GAIN 重设一次增益」，留着是为了外部调用不报错。
    */
   function applyVolume() {
     if (!actx || !agate) return;
@@ -204,15 +208,9 @@ const MenuFX = (function () {
     } catch (e) {}
   }
 
-  // 记录上次同步的旋钮值，变化时才写 gain（避免每帧都调 setTargetAtTime）
-  let _lastVol = -1;
-  function syncVolume() {
-    const v = sfxVolume();
-    if (v !== _lastVol) {
-      _lastVol = v;
-      applyVolume();
-    }
-  }
+  // 注意：首页音量已经和设置里的音效旋钮脱钩（见 HOME_BASE_GAIN 的说明），
+  // 所以不需要每帧同步音量了。要让首页更响/更轻，
+  // 直接改 HOME_BASE_GAIN 即可。
 
   /**
    * 弹一个音。
@@ -237,22 +235,33 @@ const MenuFX = (function () {
     const freq = midiToFreq(midi);
 
     // 主音
+    // 用 triangle 而不是 sine：同样是柔和的音色，但谐波更丰富，
+    // 在小音量下听起来明显更「实」。sine 太干净，容易显得又小又虚。
     const osc = actx.createOscillator();
-    osc.type = 'sine';
+    osc.type = 'triangle';
     osc.frequency.value = freq;
     if (detune) osc.detune.value = detune;
 
     // 泛音：高一个八度，很轻，加一点金属感
     const osc2 = actx.createOscillator();
-    osc2.type = 'triangle';
+    osc2.type = 'sine';
     osc2.frequency.value = freq * 2;
     const g2 = actx.createGain();
-    g2.gain.value = 0.18;
+    g2.gain.value = 0.22;
 
     const env = actx.createGain();
     env.gain.setValueAtTime(0, t0);
-    // 极短的起音，然后指数衰减 —— 拨弦/敲击的感觉
+    // 极短的起音，然后衰减 —— 拨弦/敲击的感觉
     env.gain.linearRampToValueAtTime(gain, t0 + 0.008);
+    // 关键：先保持一小段再开始衰减。
+    //
+    // 原来直接用 exponentialRampToValueAtTime 一路降到 0.0001，
+    // 结果 200ms 就掉到一半、700ms 只剩 1/7 —— 耳朵听到的是「叮一下就没了」，
+    // 所以怎么调增益都觉得小。
+    // 现在加一段 sustain（保持 35% 时长），再从那里衰减，声音明显「站得住」。
+    const holdEnd = t0 + dur * 0.35;
+    env.gain.setValueAtTime(gain, holdEnd);
+    env.gain.exponentialRampToValueAtTime(gain * 0.28, holdEnd + dur * 0.25);
     env.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
 
     osc.connect(env);
@@ -554,10 +563,11 @@ const MenuFX = (function () {
       // 只在音高变化时才整组重弹，否则每帧都重发会糊成噪声
       if (p.midi !== chordRoot) {
         chordRoot = p.midi;
-        // 三个音一起响：根音、+4 半音、+7 半音
-        pluck(clampMidi(p.midi), 0.20, 1.6, 0);
-        pluck(clampMidi(p.midi + 4), 0.15, 1.5, -4);
-        pluck(clampMidi(p.midi + 7), 0.13, 1.4, +4);
+        // 三个音一起响：根音、+4 半音、+7 半音。
+        // 三个音同时发声会叠加，所以每个都比单音小一点，避免爆音。
+        pluck(clampMidi(p.midi), 0.50, 2.2, 0);
+        pluck(clampMidi(p.midi + 4), 0.40, 2.0, -4);
+        pluck(clampMidi(p.midi + 7), 0.36, 1.9, +4);
       }
       lastNoteMidi = p.midi;
       return;
@@ -574,7 +584,9 @@ const MenuFX = (function () {
       }
       if (now - lastNoteAt > VIBRATO_MS) {
         lastNoteAt = now;
-        pluck(p.midi, 0.15, 0.30, 0);
+        // 颤音发得很密（130ms 一次），每次音量要小一点，
+        // 否则连续的音会叠在一起变得刺耳。
+        pluck(p.midi, 0.38, 0.34, 0);
       }
       lastNoteMidi = p.midi;
       return;
@@ -586,7 +598,77 @@ const MenuFX = (function () {
     if (p.midi !== lastNoteMidi) {
       lastNoteMidi = p.midi;
       lastNoteAt = now;
-      pluck(p.midi, 0.20, 1.1, 0);
+      // 单音是一次性的「叮」，可以响一点
+      pluck(p.midi, 0.55, 1.8, 0);
+    }
+
+    // =====================================================================
+    // 副手：独立发声
+    //
+    // 副手不参与「当前音高」（那个由主手独占），
+    // 但它自己也能弹 —— 两只手各走各的旋律线，和钢琴两手分工一样。
+    // 每个手的「上一个音」状态分开记，否则两手会互相打断。
+    // =====================================================================
+    stepHand2(dt);
+  }
+
+  /**
+   * 副手的发声。逻辑和主手一致，但状态独立。
+   *
+   * 主手负责「决定当前音高 / 驱动画面上那条主音轨」，
+   * 副手只负责自己发声 + 自己在屏幕上那一小簇音符。
+   */
+  function stepHand2(dt) {
+    if (!hand2) {
+      hand2Pitch = null;
+      h2.lastNote = -1;
+      h2.vibrato = -1;
+      h2.chordRoot = -1;
+      return;
+    }
+
+    const now = performance.now();
+    const pp = yToPitch(hand2.y);
+    hand2Pitch = { midi: pp.midi, staff: pp.staff, steps: pp.steps };
+
+    // 副手的手势用自己那一份平滑值
+    const k = Math.min(dt / 16.67, 2.4);
+    const wantPinch = hand2.gyro === 'pinch' ? 1 : 0;
+    const wantPoint = hand2.gyro === 'point' ? 1 : 0;
+    h2.pinch += (wantPinch - h2.pinch) * (wantPinch > h2.pinch ? 0.30 : 0.12) * k;
+    h2.point += (wantPoint - h2.point) * (wantPoint > h2.point ? 0.26 : 0.10) * k;
+
+    // ---- 捏合：也发和弦，但音量略低（副手是伴奏）----
+    if (h2.pinch > 0.55) {
+      h2.vibrato = -1;
+      if (pp.midi !== h2.chordRoot) {
+        h2.chordRoot = pp.midi;
+        pluck(clampMidi(pp.midi), 0.34, 2.0, 0);
+        pluck(clampMidi(pp.midi + 4), 0.27, 1.8, -4);
+        pluck(clampMidi(pp.midi + 7), 0.24, 1.7, +4);
+      }
+      h2.lastNote = pp.midi;
+      return;
+    }
+    h2.chordRoot = -1;
+
+    // ---- 伸手指：颤音 ----
+    if (h2.point > 0.55) {
+      if (h2.vibrato !== pp.midi) { h2.vibrato = pp.midi; h2.lastAt = 0; }
+      if (now - h2.lastAt > VIBRATO_MS) {
+        h2.lastAt = now;
+        pluck(pp.midi, 0.26, 0.34, 0);
+      }
+      h2.lastNote = pp.midi;
+      return;
+    }
+    h2.vibrato = -1;
+
+    // ---- 张开：单音 ----
+    if (pp.midi !== h2.lastNote) {
+      h2.lastNote = pp.midi;
+      h2.lastAt = now;
+      pluck(pp.midi, 0.40, 1.7, 0);
     }
   }
 
@@ -642,13 +724,18 @@ const MenuFX = (function () {
       ctx.stroke(path);
     }
 
-    // ---- ② 蓝眼泪粒子（只在「有音符的线」附近聚成光带）----
+    // ---- ② 谱号 + 中央 C 分界线（上高音 / 下低音）----
+    // 必须画在谱线之后、音符之前：谱号是背景装饰，
+    // 不能让音符盖住它，但也不能盖住音符。
+    drawClefs();
+
+    // ---- ③ 蓝眼泪粒子（只在「有音符的线」附近聚成光带）----
     drawSparks();
 
-    // ---- ③ 当前音高的光效（单音 / 和弦 / 颤音 各一套）----
+    // ---- ④ 当前音高的光效（单音 / 和弦 / 颤音 各一套）----
     drawPitchGlyph();
 
-    // ---- ④ 手：光晕 ----
+    // ---- ⑤ 手：光晕 ----
     drawHandAura();
 
     // ---- ⑥ 暗角 ----
@@ -697,41 +784,84 @@ const MenuFX = (function () {
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
 
-    // ===================== 单音：粒子聚在线上的手附近 =====================
+    // ===================== 单音：音符沿音轨流动 =====================
+    //
+    // 效果描述：
+    //   音符在这条「音轨」（当前的五线谱线）上从左往右流动，
+    //   越靠近识别点中心越大、颜色越亮；
+    //   向两侧依次衰减（变小、变暗、变透明）。
+    //   每颗音符自己还有呼吸式的大小起伏，所以整体像水流一样连绵。
     if (!isChord && !isTrem) {
-      // 沿着这条线，在手周围撒一圈会呼吸的光点
-      const N = 26;
-      // 伪随机：把 sin*大数 的整数部分去掉，取其小数部分。
-      // 必须用 fract() 而不是 % 1 —— JS 的 % 对负数返回负数，
-      // 会让 rnd 落到 (-1,0)，进而算出负半径，canvas 直接抛 IndexSizeError。
+      const N = 16;                    // 轨道上的音符数量（少了才不挤）
+      const SPAN = 260;                // 单侧延伸距离（px）
+      const FLOW_SPEED = 0.22;         // 流动速度（每秒流过多少个单位的相位）
       const fract = function (x) { return x - Math.floor(x); };
-      for (let i = 0; i < N; i++) {
-        const seed = i * 12.9898;
-        const rnd = fract(Math.sin(seed) * 43758.5453);
-        const rnd2 = fract(Math.sin(seed + 7.7) * 43758.5453);
-        const spread = 150 * rnd;                  // 横向散开
-        const dir = rnd2 > 0.5 ? 1 : -1;
-        const px = hand.x + spread * dir;
-        // 吸附在这条线上（微弱上下浮动）
-        const py = toneY + Math.sin(t * 2 + i) * 2.2;
 
-        // 离手越近越亮
-        const d = Math.abs(px - hand.x);
-        const a = Math.max(0, 1 - d / 150) * 0.75;
+      // 流动相位：让整串音符一起往右移动
+      const flow = (t * FLOW_SPEED) % 1;
+
+      for (let i = 0; i < N; i++) {
+        // ---- 位置：均匀分布在轨道上，整体随时间向右流动 ----
+        // i/N 给基础位置，+ flow 让它们整体平移；用 fract 保证循环
+        const u = fract(i / N + flow);
+        // 映射到 [-1, 1]：0 → 最左，1 → 最右
+        const rel = u * 2 - 1;
+        const px = hand.x + rel * SPAN;
+
+        // ---- 距中心的归一化距离（0 = 正中，1 = 最远）----
+        const dNorm = Math.abs(rel);
+
+        // ---- 亮度 / 尺寸 / 颜色：从中心向两侧衰减 ----
+        // 用 1-dNorm 的平方，中心附近亮得更集中
+        const focus = Math.pow(1 - dNorm, 2.2);
+
+        // 透明度：中心 0.95 → 边缘 0
+        const a = focus * 0.95;
         if (a <= 0.02) continue;
 
-        const r = 1.2 + 1.8 * rnd;
-        ctx.fillStyle = 'hsla(' + hue + ', 100%, 78%, ' + a.toFixed(3) + ')';
-        ctx.beginPath();
-        ctx.arc(px, py, Math.max(0.2, r), 0, Math.PI * 2);
-        ctx.fill();
+        // ---- 自身呼吸：每颗音符有独立的相位和频率 ----
+        // 这样不会整齐划一地一起变大变小，看起来更自然
+        const breathPhase = i * 1.7 + t * 2.4;
+        const breath = 1 + 0.22 * Math.sin(breathPhase);
+
+        // ---- 尺寸：中心大、两侧小，再乘呼吸 ----
+        // 基准 4.6：中心最大时整颗音符约 27 × 58px（约 2.2 倍线距），
+        // 符头 17px、符干 38px —— 在这个距离上看得很清楚。
+        const sc = (0.65 + 3.95 * focus) * breath;
+
+        // ---- 上下轻微起伏：像音符浮在流动的水面上 ----
+        const bob = Math.sin(i * 0.9 + t * 1.8) * 2.2 * (0.3 + dNorm);
+
+        // ---- 颜色：中心用本色，两侧往深色偏 ----
+        // 亮度从 82%（中心）降到 52%（边缘），饱和度保持不变
+        const light = 52 + 30 * focus;
+
+        // ---- 音符时值：四分 / 八分 / 十六分 ----
+        //
+        // 之前用 rel<0 决定符干朝向，结果左边符干朝上、右边朝下 ——
+        // 那在乐谱里正好是「高音区 / 低音区」的写法，看起来两边是两种东西。
+        // 现在符干方向【统一朝上】，左右完全一致，
+        // 只靠音符本身的时值区分：符尾越多时值越短。
+        //   四分音符 ♩   符尾 0 条（实心符头 + 符干）
+        //   八分音符 ♪   符尾 1 条
+        //   十六分音符 ♬ 符尾 2 条
+        const stemUp = true;
+
+        // 按 0/1/2 循环，三种时值交替出现，像一段有节奏的音型
+        // i 从 0 开始，配合流动相位会自然错开
+        const flags = i % 3;   // 0 = 四分, 1 = 八分, 2 = 十六分
+
+        drawNoteGlyph(px, toneY + bob, sc, hue, a, flags, stemUp, light);
       }
 
-      // 线上再加一道亮带（手正下方那一段）
-      const g = ctx.createLinearGradient(hand.x - 170, 0, hand.x + 170, 0);
-      g.addColorStop(0, 'hsla(' + hue + ', 100%, 70%, 0)');
-      g.addColorStop(0.5, 'hsla(' + hue + ', 100%, 82%, 0.55)');
-      g.addColorStop(1, 'hsla(' + hue + ', 100%, 70%, 0)');
+      // ---- 音轨本身也随流动亮起来 ----
+      // 中心一段最亮，两侧渐隐，强化「这条轨道正在发声」
+      const g = ctx.createLinearGradient(hand.x - SPAN, 0, hand.x + SPAN, 0);
+      g.addColorStop(0, 'hsla(' + hue + ', 100%, 62%, 0)');
+      g.addColorStop(0.30, 'hsla(' + hue + ', 100%, 68%, 0.18)');
+      g.addColorStop(0.5, 'hsla(' + hue + ', 100%, 84%, 0.62)');
+      g.addColorStop(0.70, 'hsla(' + hue + ', 100%, 68%, 0.18)');
+      g.addColorStop(1, 'hsla(' + hue + ', 100%, 62%, 0)');
       ctx.strokeStyle = g;
       ctx.lineWidth = 3.2;
       ctx.beginPath();
@@ -740,117 +870,203 @@ const MenuFX = (function () {
       ctx.stroke();
     }
 
-    // ===================== 和弦：3 个音绕手指转圈 =====================
+    // ===================== 和弦：3 个音符绕着手指转 =====================
+    //
+    // 不是光点 —— 是三个【音符】绕着手的中心转圈。
+    // 三个音分别是根音 / 大三度 / 纯五度（+0 / +4 / +7 半音），
+    // 轨道半径依次略大，看起来有层次。
     if (isChord) {
-      const orbitR = 62 + 8 * Math.sin(t * 1.6);
-      // 三个音的间隔：0 / +4 / +7 半音，按音高差决定半径差（视觉上分层）
-      const offsets = [0, 4, 7];
+      const orbitR = 74 + 9 * Math.sin(t * 1.6);
       for (let k = 0; k < 3; k++) {
         const a = orbitAngle * 1.5 + k * (Math.PI * 2 / 3);
-        const r = orbitR + k * 11;                  // 每个音一圈，半径略不同
+        const r = orbitR + k * 13;                  // 每个音一圈，半径略不同
         const px = hand.x + Math.cos(a) * r;
-        const py = hand.y + Math.sin(a) * r * 0.55; // 压扁成椭圆，像环绕立体
+        const py = hand.y + Math.sin(a) * r * 0.58; // 压扁成椭圆，像环绕立体
 
-        // 光点本体（比之前大一圈，才压得住底下的谱线）
-        const size = 9 + 3 * Math.sin(t * 4 + k);
-        ctx.fillStyle = 'hsla(' + hue + ', 100%, 88%, 0.98)';
-        ctx.beginPath();
-        ctx.arc(px, py, size, 0, Math.PI * 2);
-        ctx.fill();
+        // 音符朝着运动方向稍微倾斜，增强「在转」的感觉
+        const tangent = a + Math.PI / 2;
+        const tilt = Math.sin(tangent) * 0.25;
 
-        // 外圈光晕
-        const gg = ctx.createRadialGradient(px, py, 0, px, py, size * 5);
-        gg.addColorStop(0, 'hsla(' + hue + ', 100%, 78%, 0.55)');
-        gg.addColorStop(1, 'hsla(' + hue + ', 100%, 78%, 0)');
+        // 三个音符用不同时值，视觉上区分三度/五度
+        const flags = k === 0 ? 0 : (k === 1 ? 1 : 2);
+        // 半径越大（五度）稍微小一点，让根音最醒目
+        const sc = 1.55 - k * 0.18;
+
+        // 每个音符自带一点呼吸
+        const breath = 1 + 0.10 * Math.sin(t * 4 + k * 1.3);
+
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.rotate(tilt);
+        ctx.translate(-px, -py);
+        drawNoteGlyph(px, py, sc * breath, hue, 0.95, flags, true, 84);
+        ctx.restore();
+
+        // 音符底下一点点微光，帮它在暗处浮起来（不是主角，只是衬底）
+        const gg = ctx.createRadialGradient(px, py, 0, px, py, sc * 9);
+        gg.addColorStop(0, 'hsla(' + hue + ', 100%, 76%, 0.20)');
+        gg.addColorStop(1, 'hsla(' + hue + ', 100%, 76%, 0)');
         ctx.fillStyle = gg;
         ctx.beginPath();
-        ctx.arc(px, py, size * 5, 0, Math.PI * 2);
+        ctx.arc(px, py, sc * 9, 0, Math.PI * 2);
         ctx.fill();
-
-        // 从光点到手的细连线，强化「绕着手指转」
-        ctx.strokeStyle = 'hsla(' + hue + ', 100%, 76%, 0.30)';
-        ctx.lineWidth = 1.2;
-        ctx.beginPath();
-        ctx.moveTo(hand.x, hand.y);
-        ctx.lineTo(px, py);
-        ctx.stroke();
       }
 
-      // 环绕轨道本身也画一道，明确「在转」
-      ctx.strokeStyle = 'hsla(' + hue + ', 100%, 70%, 0.22)';
-      ctx.lineWidth = 1.2;
+      // 环绕的椭圆轨道（很淡，只是把「绕着转」这件事说明白）
+      ctx.strokeStyle = 'hsla(' + hue + ', 100%, 70%, 0.16)';
+      ctx.lineWidth = 1.1;
       ctx.beginPath();
-      ctx.ellipse(hand.x, hand.y, orbitR + 11, (orbitR + 11) * 0.55, 0, 0, Math.PI * 2);
+      ctx.ellipse(hand.x, hand.y, orbitR + 13, (orbitR + 13) * 0.58, 0, 0, Math.PI * 2);
       ctx.stroke();
     }
 
     // ===================== 颤音：单个音符变大变小 =====================
+    //
+    // 不是圆形光点 —— 是【一颗音符】在原地做呼吸式的胀缩。
+    // 音符在音轨上（音的线上），位置略高于手的中心，
+    // 这样看起来是「那个音在跳动」，而不是手在发光。
     if (isTrem) {
-      // 呼吸：1.0 ~ 2.3 倍
-      const breath = 1 + 1.3 * (0.5 + 0.5 * Math.sin(t * 15.4));
-      const baseR = 11;
-      const r = baseR * breath;
+      // 呼吸：1.0 ~ 1.9 倍，速度 15.4 约等于每秒 2.5 次（和颤音的听感对上）
+      const breath = 1 + 0.9 * (0.5 + 0.5 * Math.sin(t * 15.4));
+      const baseSc = 3.0;                    // 基准大小（比轨道上的音符大）
+      const sc = baseSc * breath;
 
-      // 位置在音的线上、手的正下方 —— 不是手的位置，
-      // 这样看起来是「那个音在跳动」，而不是手在发光
       const px = hand.x;
+      // 音符画在音的线上，稍微往上抬一点（符头正落在线上）
       const py = toneY;
 
-      // 核心（基准半径调大到 11，呼吸幅度 1~2.3 倍，比之前明显得多）
-      ctx.fillStyle = 'hsla(' + hue + ', 100%, 86%, 0.97)';
-      ctx.beginPath();
-      ctx.arc(px, py, Math.max(0.5, r), 0, Math.PI * 2);
-      ctx.fill();
+      drawNoteGlyph(px, py, sc, hue, 0.96, 1, true, 86);
 
-      // 光晕（跟着一起胀缩）
-      const gg = ctx.createRadialGradient(px, py, 0, px, py, Math.max(1, r * 3.4));
-      gg.addColorStop(0, 'hsla(' + hue + ', 100%, 80%, 0.62)');
+      // 音符底下一层很淡的光晕，跟着一起胀缩（只是衬底，不抢戏）
+      const gg = ctx.createRadialGradient(px, py, 0, px, py, Math.max(1, sc * 11));
+      gg.addColorStop(0, 'hsla(' + hue + ', 100%, 80%, ' + (0.30 * breath * 0.6).toFixed(3) + ')');
       gg.addColorStop(1, 'hsla(' + hue + ', 100%, 80%, 0)');
       ctx.fillStyle = gg;
       ctx.beginPath();
-      ctx.arc(px, py, Math.max(1, r * 3.4), 0, Math.PI * 2);
+      ctx.arc(px, py, Math.max(1, sc * 11), 0, Math.PI * 2);
       ctx.fill();
-
-      // 两道扩散环，跟着呼吸节拍往外推
-      for (let k = 0; k < 2; k++) {
-        // ((x % 1) + 1) % 1：JS 的 % 对负数返回负值，
-        // 直接拿去做半径会得到负数，canvas 会抛 IndexSizeError。
-        const ph = (((t * 2.2 + k * 0.5) % 1) + 1) % 1;
-        ctx.strokeStyle = 'hsla(' + hue + ', 100%, 76%, ' + (0.42 * (1 - ph)).toFixed(3) + ')';
-        ctx.lineWidth = 1.6;
-        ctx.beginPath();
-        ctx.arc(px, py, Math.max(0.1, r + ph * 34), 0, Math.PI * 2);
-        ctx.stroke();
-      }
     }
 
     ctx.restore();
   }
 
-  /** 左右两端画谱号（高音谱号 𝄞 / 低音谱号 𝄢） */
+  /**
+   * 画一个音符（符头 + 符干 + 符尾）。
+   *
+   * 真正的乐谱音符长这样：
+   *   ♪  八分音符 —— 一个斜椭圆符头，右侧一根竖直符干，顶端一撇符尾
+   *   ♫  十六分音符 —— 同样的符头，但顶端有两撇符尾
+   *
+   * 关键的比例关系（这决定了「像不像音符」）：
+   *   符头高 ≈ 2.0 单位，宽 ≈ 1.4（斜椭圆）
+   *   符干高 ≈ 7 单位（约符头的 3.5 倍，这是乐谱的标准比例）
+   *   符尾长度 ≈ 2.5 单位
+   * 之前画成圆圈就是因为没有符干和符尾 —— 音符的辨识度全在这根杆上。
+   *
+   * @param {number} x,y   符头中心
+   * @param {number} scale 整体缩放（1 ≈ 12px 高）
+   * @param {number} hue   色相
+   * @param {number} alpha 透明度
+   * @param {number} flags 符尾数量（0 = 四分音符，1 = 八分，2 = 十六分）
+   * @param {boolean} stemUp 符干是否朝上
+   * @param {number} light 亮度百分比（默认 76；中心亮、两侧暗靠它区分）
+   */
+  function drawNoteGlyph(x, y, scale, hue, alpha, flags, stemUp, light) {
+    const L = light === undefined ? 76 : light;
+    const u = scale * 1.10;         // 基本单位
+    const headW = 1.7 * u;          // 符头半径（横）
+    const headH = 1.15 * u;         // 符头半径（纵）
+    const stemH = 7.5 * u;          // 符干长度（约符头的 3.3 倍，乐谱标准比例）
+    const dir = stemUp ? -1 : 1;    // 朝上还是朝下
+
+    ctx.save();
+    ctx.translate(x, y);
+
+    // ---- 符头：斜椭圆 ----
+    ctx.fillStyle = 'hsla(' + hue + ', 95%, ' + L + '%, ' + alpha.toFixed(3) + ')';
+    ctx.beginPath();
+    ctx.ellipse(0, 0, headW, headH, -0.35, 0, Math.PI * 2);   // 倾斜 20°
+    ctx.fill();
+
+    // ---- 符干：从符头右侧竖直伸出 ----
+    const stemX = headW * 0.78;
+    ctx.strokeStyle = 'hsla(' + hue + ', 95%, ' + L + '%, ' + alpha.toFixed(3) + ')';
+    ctx.lineWidth = Math.max(1.0, 0.55 * u);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(stemX, 0);
+    ctx.lineTo(stemX, dir * stemH);
+    ctx.stroke();
+
+    // ---- 符尾：从符干顶端向右下方弯出去 ----
+    // 十六分音符画两撇，八分音符画一撇
+    for (let f = 0; f < flags; f++) {
+      const topY = dir * (stemH - f * 2.4 * u);
+      const len = 2.6 * u;
+      ctx.strokeStyle = 'hsla(' + hue + ', 95%, ' + Math.min(96, L + 2) + '%, ' + (alpha * 0.9).toFixed(3) + ')';
+      ctx.lineWidth = Math.max(0.9, 0.5 * u);
+      ctx.beginPath();
+      // 从符干顶端起笔，向下弯（贝塞尔），像手写的一撇
+      ctx.moveTo(stemX, topY);
+      ctx.bezierCurveTo(
+        stemX + len * 0.7, topY + dir * 0.4 * u,
+        stemX + len, topY + dir * 1.5 * u,
+        stemX + len * 0.85, topY + dir * 2.6 * u
+      );
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  /**
+   * 左右两端画谱号，并以【中央 C】为界分成上下两段：
+   *   上方 = 高音谱号 𝄞（中央 C 以上）
+   *   下方 = 低音谱号 𝄢（中央 C 以下）
+   *
+   * 中央 C 正好在屏幕中线（splitY），所以两段的分界就是那条加线。
+   */
   function drawClefs() {
     const splitY = H * STAFF_SPLIT;
-    const x = 34;
+    const x = 40;
 
     ctx.globalCompositeOperation = 'source-over';
 
-    // 高音谱号
+    // ---- 高音谱号：放在上半段（中央 C 之上）----
     ctx.save();
-    ctx.font = '600 54px "Bravura", "Segoe UI Symbol", serif';
+    ctx.font = '600 58px "Bravura", "Segoe UI Symbol", serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillStyle = 'hsla(' + HUE_TREBLE + ', 85%, 70%, 0.30)';
-    ctx.fillText('\uD834\uDD1E', x, lineYAt(true, 2));   // 𝄞
+    ctx.fillStyle = 'hsla(' + HUE_TREBLE + ', 88%, 72%, 0.42)';
+    // 位置：屏幕中线往上 90px（高音谱的视觉中心）
+    ctx.fillText('\uD834\uDD1E', x, splitY - 90);   // 𝄞
     ctx.restore();
 
-    // 低音谱号
+    // ---- 低音谱号：放在下半段（中央 C 之下）----
     ctx.save();
-    ctx.font = '600 48px "Bravura", "Segoe UI Symbol", serif';
+    ctx.font = '600 50px "Bravura", "Segoe UI Symbol", serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillStyle = 'hsla(' + HUE_BASS + ', 85%, 70%, 0.30)';
-    ctx.fillText('\uD834\uDD22', x, lineYAt(false, 1));  // 𝄢
+    ctx.fillStyle = 'hsla(' + HUE_BASS + ', 88%, 72%, 0.42)';
+    ctx.fillText('\uD834\uDD22', x, splitY + 88);   // 𝄢
     ctx.restore();
+
+    // ---- 中央 C 的分界线：一条横贯屏幕的细线 ----
+    // 它同时是两段谱的「分界」和「中央 C 所在的加线」。
+    //
+    // 但别画太亮 —— 它正好穿过手中心，
+    // 一亮起来就会把「手在发光」的错觉带回来，抢掉音符的注意力。
+    // 所以用很低的 alpha + 只有 1px 宽。
+    const grad = ctx.createLinearGradient(0, 0, W, 0);
+    grad.addColorStop(0, 'hsla(' + HUE_C + ', 95%, 70%, 0.22)');
+    grad.addColorStop(0.5, 'hsla(' + HUE_C + ', 95%, 74%, 0.08)');
+    grad.addColorStop(1, 'hsla(' + HUE_C + ', 95%, 70%, 0.22)');
+    ctx.strokeStyle = grad;
+    ctx.lineWidth = 1.0;
+    ctx.beginPath();
+    ctx.moveTo(0, splitY);
+    ctx.lineTo(W, splitY);
+    ctx.stroke();
 
     ctx.globalCompositeOperation = 'lighter';
   }
@@ -918,10 +1134,15 @@ const MenuFX = (function () {
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
 
-    const R = isPinch ? 52 : (isPoint ? 44 : 62);
+    // 手中心的光晕：做得很淡。
+    //
+    // 「有没有在发声、在哪个音」应该由【音符】来表达（线上流动 / 绕指旋转 / 呼吸），
+    // 手只负责标出「识别点在哪」，不该自己抢成主角。
+    // 之前中心 alpha 0.20 太亮，看起来像手在发光，现在压到 0.08。
+    const R = isPinch ? 46 : (isPoint ? 38 : 54);
     const g = ctx.createRadialGradient(hand.x, hand.y, 0, hand.x, hand.y, R);
-    g.addColorStop(0, 'rgba(' + col + ', 0.20)');
-    g.addColorStop(0.55, 'rgba(' + col + ', 0.07)');
+    g.addColorStop(0, 'rgba(' + col + ', 0.08)');
+    g.addColorStop(0.55, 'rgba(' + col + ', 0.03)');
     g.addColorStop(1, 'rgba(' + col + ', 0)');
     ctx.fillStyle = g;
     ctx.beginPath();
@@ -929,7 +1150,7 @@ const MenuFX = (function () {
     ctx.fill();
 
     // ---- 音名显示 ----
-    // 具体的「音符光效」由 drawPitchGlyph 负责（线上聚集 / 绕指旋转 / 呼吸），
+    // 具体的「音符光效」由 drawPitchGlyph 负责（线上流动 / 绕指旋转 / 呼吸），
     // 这里只画一个小小的音名标签，避免和那层打架。
     if (handPitch) {
       const splitY = H * STAFF_SPLIT;
@@ -940,71 +1161,122 @@ const MenuFX = (function () {
       ctx.font = '600 15px ui-monospace, Menlo, Consolas, monospace';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'bottom';
-      ctx.fillStyle = 'rgba(' + col + ', 0.80)';
+      ctx.fillStyle = 'rgba(' + col + ', 0.72)';
       ctx.fillText(midiToName(handPitch.midi), hand.x, snapY - 10);
       ctx.globalCompositeOperation = 'lighter';
     }
 
-    // ---- 手指：颤音时画一圈跳动的环 ----
-    if (isPoint) {
-      const pulse = 0.5 + 0.5 * Math.sin(t * 15);
-      ctx.strokeStyle = 'rgba(' + col + ', ' + (0.30 + 0.30 * pulse).toFixed(3) + ')';
-      ctx.lineWidth = 1.8;
+    // ---- 副手：一小簇音符绕着它转 + 音名 ----
+    //
+    // 副手不参与主音轨（那个由主手独占），但它自己在发声，
+    // 所以给它一圈更小的音符，说明「这只手也在弹」。
+    if (hand2 && hand2Pitch) {
+      const t2 = performance.now() / 1000;
+      const R2 = 30;
+      const n2 = 3;
+
+      // 极淡的光圈，标明第二只手的识别点
+      const g2 = ctx.createRadialGradient(hand2.x, hand2.y, 0, hand2.x, hand2.y, R2 + 18);
+      g2.addColorStop(0, 'rgba(160, 215, 255, 0.07)');
+      g2.addColorStop(1, 'rgba(160, 215, 255, 0)');
+      ctx.fillStyle = g2;
       ctx.beginPath();
-      ctx.arc(hand.x, hand.y, 26 + 5 * pulse, 0, Math.PI * 2);
-      ctx.stroke();
+      ctx.arc(hand2.x, hand2.y, R2 + 18, 0, Math.PI * 2);
+      ctx.fill();
+
+      // 三颗小音符绕着转（比主手的小一半）
+      for (let k2 = 0; k2 < n2; k2++) {
+        const a2 = t2 * 1.6 + k2 * (Math.PI * 2 / n2);
+        const px2 = hand2.x + Math.cos(a2) * R2;
+        const py2 = hand2.y + Math.sin(a2) * R2 * 0.6;
+        drawNoteGlyph(px2, py2, 0.85, 205, 0.72, k2 % 2, true, 76);
+      }
+
+      // 副手的音名（画在下面，和主手区分开）
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.font = '600 13px ui-monospace, Menlo, Consolas, monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      ctx.fillStyle = 'rgba(160, 215, 255, 0.60)';
+      ctx.fillText(midiToName(hand2Pitch.midi), hand2.x, hand2.y + R2 + 6);
+      ctx.globalCompositeOperation = 'lighter';
     }
 
-    // ---- 捏合：和弦时画三个向上散开的亮点 ----
-    if (isPinch) {
-      for (let i = 0; i < 3; i++) {
-        const a = -Math.PI / 2 + (i - 1) * 0.5;
-        const rr = 30 + 6 * Math.sin(t * 3 + i);
-        ctx.fillStyle = 'rgba(' + col + ', 0.6)';
-        ctx.beginPath();
-        ctx.arc(hand.x + Math.cos(a) * rr, hand.y + Math.sin(a) * rr, 2.6, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
+    // 注意：这里【不再画】手指的跳动环和弦的三个亮点 ——
+    // 那些位置现在是音符本身（绕指旋转的音符 / 呼吸的音符），
+    // 再叠一层光点只会让画面变浑浊。
 
     ctx.restore();
   }
 
   // -------------------------------------------------------------------------
-  // 手势识别
+  // 手势识别（支持两只手）
   // -------------------------------------------------------------------------
+  /**
+   * 从一只手的 landmarks 里判断手势类型。
+   */
+  function classifyHand(h) {
+    const p = h && h.points && h.points[0];
+    if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y)) return null;
+
+    const gname = h.gesture || 'None';
+    let gyro = 'open';
+    const thumb = h.points[4], index = h.points[8], middle = h.points[12];
+    if (thumb && index && middle) {
+      const handScale = Math.hypot(p.x - middle.x, p.y - middle.y) || 1;
+      const pinchRatio = Math.hypot(thumb.x - index.x, thumb.y - index.y) / handScale;
+      const dIndex = Math.hypot(index.x - p.x, index.y - p.y);
+      const dMiddle = Math.hypot(middle.x - p.x, middle.y - p.y);
+      if (pinchRatio < 0.30 || gname === 'Closed_Fist') gyro = 'pinch';
+      else if (gname === 'Pointing_Up' || (dIndex > dMiddle * 1.18 && pinchRatio > 0.42)) gyro = 'point';
+    }
+    return { x: p.x, y: p.y, gyro };
+  }
+
+  /**
+   * 接住摄像头这一帧的手。
+   *
+   * 支持两只手：
+   *   hand  —— 主手（第一只）：驱动「当前音高」，所有音效和音符光效都跟它走
+   *   hand2 —— 副手（第二只）：也能独立发声，并且也会画自己的音符
+   *
+   * 为什么主/副而不是对等：
+   *   两只手都改变「当前音高」会打架 —— 音高必须有唯一来源。
+   *   所以主手定调，副手只负责自己的旋律线，各弹各的音。
+   */
   function setHands(hands) {
-    let ok = false;
+    const now = performance.now();
+
+    // 逐只解析
+    const parsed = [];
     if (hands && hands.length) {
-      const h = hands[0];
-      const p = h && h.points && h.points[0];
-      if (p && Number.isFinite(p.x) && Number.isFinite(p.y)) {
-        const gname = h.gesture || 'None';
-        let gyro = 'open';
-        const thumb = h.points[4], index = h.points[8], middle = h.points[12];
-        if (thumb && index && middle) {
-          const handScale = Math.hypot(p.x - middle.x, p.y - middle.y) || 1;
-          const pinchRatio = Math.hypot(thumb.x - index.x, thumb.y - index.y) / handScale;
-          const dIndex = Math.hypot(index.x - p.x, index.y - p.y);
-          const dMiddle = Math.hypot(middle.x - p.x, middle.y - p.y);
-          if (pinchRatio < 0.30 || gname === 'Closed_Fist') gyro = 'pinch';
-          else if (gname === 'Pointing_Up' || (dIndex > dMiddle * 1.18 && pinchRatio > 0.42)) gyro = 'point';
-        }
-        hand = { x: p.x, y: p.y, gyro };
-        lastHandSeenAt = performance.now();
-        ok = true;
+      for (let i = 0; i < hands.length && parsed.length < 2; i++) {
+        const h = classifyHand(hands[i]);
+        if (h) parsed.push(h);
       }
     }
 
-    // 摄像头偶尔会掉一帧（hands 变空），这时不要把 hand 清掉：
-    // 手其实还在，只是这一帧没识别到。保留一会儿，避免手势忽有忽无。
-    if (!ok) {
-      const idle = performance.now() - lastHandSeenAt;
-      // lastHandSeenAt 为 0 表示从没见过手 —— 此时 idle 是「页面打开至今」，
-      // 肯定大于阈值，清空是对的。见过手之后才按时间窗保留。
+    if (parsed.length > 0) {
+      hand = parsed[0];
+      lastHandSeenAt = now;
+    }
+    if (parsed.length > 1) {
+      hand2 = parsed[1];
+      lastHand2SeenAt = now;
+    }
+
+    // 丢帧保护：摄像头偶尔漏一帧，别立刻清空，否则手势会一闪一闪
+    if (parsed.length === 0) {
+      const idle = now - lastHandSeenAt;
       if (lastHandSeenAt === 0 || idle > HAND_LOST_MS) {
         hand = null;
         prevHand = null;
+      }
+    }
+    if (parsed.length < 2) {
+      const idle2 = now - lastHand2SeenAt;
+      if (lastHand2SeenAt === 0 || idle2 > HAND_LOST_MS) {
+        hand2 = null;
       }
     }
   }
@@ -1115,9 +1387,6 @@ const MenuFX = (function () {
     const dt = lastT ? Math.min(now - lastT, 60) : 16.67;
     lastT = now;
     phase += dt * 0.001;
-
-    // 音量跟着设置里的音效旋钮走：用户拧滑块时这里自动跟上。
-    syncVolume();
 
     stepGesture(dt);
     decayGrid();

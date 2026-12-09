@@ -35,8 +35,8 @@ const HitFX = (function () {
   //   spread / size / flash：飞散速度、尺寸、核心闪光强度
   const GRADE_STYLE = {
     perfect: { five: 4, four: 4, rings: 2, spread: 5.0, size: 1.00, flash: 1.0 },
-    great:   { five: 4, four: 2, rings: 2, spread: 4.2, size: 0.90, flash: 0.8 },
-    good:    { five: 2, four: 0, rings: 1, spread: 3.4, size: 0.80, flash: 0.6 },
+    great:   { five: 4, four: 4, rings: 2, spread: 4.6, size: 0.95, flash: 0.85 },
+    good:    { five: 2, four: 2, rings: 1, spread: 3.8, size: 0.85, flash: 0.68 },
     miss:    { five: 0, four: 0, rings: 1, spread: 0,   size: 0,    flash: 0 },
   };
 
@@ -152,7 +152,7 @@ const HitFX = (function () {
         x, y,
         vx: cos(ang) * sp,
         vy: sin(ang) * sp,
-        size: random(4, 6) * style.size,       // 明显小
+        size: random(6, 9) * style.size,       // 比五角星小，但比之前大一圈
         angle: ang,
         spin: random(-0.04, 0.04),
         start: now + i * 8,
@@ -329,11 +329,17 @@ const HitFX = (function () {
     c2.lineTo(-k, -k);
     c2.closePath();
 
-    // 内发光：中心白热，往外渐变成判定色，最外透明
+    // 内发光：中心【透明】，向外经过判定色，最外也透明。
+    //
+    // 原来中心是纯白（alpha 全额），在小尺寸上就是一个刺眼的白点 ——
+    // 用户反馈「中心是白色的有点突兀」。改成透明中心后，
+    // 星星中间会透出底下的背景，只在中间环有一圈等级色的光，
+    // 这才是「内发光」应有的样子（发光在内部，核心是空的）。
     const grad = c2.createRadialGradient(0, 0, 0, 0, 0, r);
-    grad.addColorStop(0, 'rgba(255,255,255,' + (a01) + ')');
-    grad.addColorStop(0.38, 'rgba(' + rgb + ',' + (a01 * 0.95) + ')');
-    grad.addColorStop(1, 'rgba(' + rgb + ',0)');
+    grad.addColorStop(0, 'rgba(' + rgb + ',0)');                 // 中心透明
+    grad.addColorStop(0.30, 'rgba(' + rgb + ',' + (a01 * 0.35) + ')');  // 内侧微亮
+    grad.addColorStop(0.62, 'rgba(' + rgb + ',' + (a01 * 0.85) + ')');  // 发光主环
+    grad.addColorStop(1, 'rgba(' + rgb + ',0)');                 // 外沿透明
     c2.fillStyle = grad;
     c2.fill();
 
@@ -395,20 +401,26 @@ const HoldFX = (function () {
   'use strict';
 
   let waves = [];    // 持续扩散的光波
-  let motes = [];    // 随机向外的大光点
+  let motes = [];    // 随机向外的小五角星
+  let streaks = [];  // 烟花火花线（从中心向外溅射的直线）
 
-  // 发射间隔：光波稀一点（不然叠成一片），光点密一点才有「火花四溅」感
+  // 发射间隔：光波稀一点（不然叠成一片），火花密一点才有「烟花」感
   const WAVE_EVERY = 240;   // ms
-  const MOTE_EVERY = 70;    // ms
+  const MOTE_EVERY = 90;    // ms（小星星）
+  const STREAK_EVERY = 45;  // ms（火花线，最密）
 
   let lastWaveAt = -9999;
   let lastMoteAt = -9999;
+  let lastStreakAt = -9999;
+  let streakSeq = 0;      // 火花线的方向序号（用黄金角散开）
 
   function clear() {
     waves.length = 0;
     motes.length = 0;
+    streaks.length = 0;
     lastWaveAt = -9999;
     lastMoteAt = -9999;
+    lastStreakAt = -9999;
   }
 
   /**
@@ -455,6 +467,27 @@ const HoldFX = (function () {
         spin: random(-0.16, 0.16),     // 小星星转得快一点，有灵气
       });
     }
+
+    // ---- 烟花火花线 ----
+    // 每次发一条（间隔 45ms），方向均匀散开 + 少量随机，
+    // 这样按住几秒后就是一圈圈细线往外溅，很像烟花。
+    if (now - lastStreakAt > STREAK_EVERY) {
+      lastStreakAt = now;
+      // 用「黄金角」分配方向（137.5°），保证连续发出来的线不会挤在一边
+      streakSeq++;
+      const ang = streakSeq * 2.39996 + random(-0.25, 0.25);
+      const sp = random(3.2, 7.0);      // 初速比星星快，才「溅」得出去
+      streaks.push({
+        x, y,
+        vx: cos(ang) * sp,
+        vy: sin(ang) * sp,
+        len: random(9, 22),             // 初始线长
+        weight: random(1.0, 2.0),
+        start: now,
+        life: random(360, 620),
+        col: c,
+      });
+    }
   }
 
   function draw() {
@@ -484,7 +517,7 @@ const HoldFX = (function () {
     }
     pop();
 
-    // ---- 大光点 ----
+    // ---- 外飞的小五角星 + 烟花火花线 ----
     push();
     noStroke();
     for (let i = motes.length - 1; i >= 0; i--) {
@@ -514,6 +547,45 @@ const HoldFX = (function () {
 
       // 小五角星本体
       drawHoldStar(m.x, m.y, m.angle, s, m.col, a);
+    }
+    pop();
+
+    // ---- 烟花火花线：从中心向外溅射的直线 ----
+    //
+    // 这是「烟花」最标志性的部分：不是圆点，而是一条条从爆心射出的细线，
+    // 边飞边缩短、边淡出。
+    push();
+    strokeCap(ROUND);
+    for (let i = streaks.length - 1; i >= 0; i--) {
+      const st = streaks[i];
+      const elapsed = now - st.start;
+      if (elapsed > st.life) { streaks.splice(i, 1); continue; }
+      if (elapsed < 0) continue;
+
+      const t = elapsed / st.life;
+
+      // 线头继续往外飞
+      st.x += st.vx;
+      st.y += st.vy;
+      st.vx *= 0.955;
+      st.vy *= 0.955;
+
+      const a = 255 * (1 - t) * (1 - t * 0.4);
+      // 线长随生命衰减：刚炸开最长，越飞越短（像烟花散尽）
+      const len = st.len * (1 - t * 0.65);
+      const inv = 1 / (Math.hypot(st.vx, st.vy) || 1);
+      const tx = st.vx * inv * len;
+      const ty = st.vy * inv * len;
+
+      // 外层：判定色的粗淡线
+      stroke(color(st.col[0], st.col[1], st.col[2], a * 0.45));
+      strokeWeight(st.weight * 2.0 * (1 - t * 0.5));
+      line(st.x, st.y, st.x - tx, st.y - ty);
+
+      // 内层：亮白的细芯
+      stroke(color(255, 255, 255, a * 0.85));
+      strokeWeight(st.weight * 0.8 * (1 - t * 0.5));
+      line(st.x, st.y, st.x - tx, st.y - ty);
     }
     pop();
   }
@@ -568,6 +640,7 @@ const HoldFX = (function () {
     return {
       waves: waves.length,
       motes: motes.length,
+      streaks: streaks.length,
       avgMoteSize: avgSize,
       maxMoteDist: Math.round(maxDist),
     };

@@ -102,6 +102,27 @@ const Background = (function () {
   // 这里记录当前圆盘在屏幕上的位置与缩放，spawn 时一并算好。
   let discSpace = { cx: 0, cy: 0, r: 0, size: 1 };
 
+  /**
+   * 在 2D 上下文里描一个五角星路径（不 fill、不 stroke）。
+   *
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {number} cx,cy 中心
+   * @param {number} rx,ry 横向/纵向半径（允许椭圆，配合方块的 w/h）
+   */
+  function starPath(ctx, cx, cy, rx, ry) {
+    const INNER = 0.45;   // 内点半径比例：0.38 太细长，0.5 又太胖
+    for (let i = 0; i < 5; i++) {
+      const a1 = -Math.PI / 2 + i * Math.PI * 2 / 5;
+      const x1 = cx + Math.cos(a1) * rx;
+      const y1 = cy + Math.sin(a1) * ry;
+      if (i === 0) ctx.moveTo(x1, y1); else ctx.lineTo(x1, y1);
+
+      const a2 = a1 + Math.PI / 5;
+      ctx.lineTo(cx + Math.cos(a2) * rx * INNER, cy + Math.sin(a2) * ry * INNER);
+    }
+    ctx.closePath();
+  }
+
   // -------------------------------------------------------------------------
   // 加载
   // -------------------------------------------------------------------------
@@ -450,7 +471,7 @@ const Background = (function () {
       p.vx *= 0.94;
       p.vy *= 0.94;
 
-      const a = (1 - t) * 0.95;
+      const a = (1 - t) * 0.55;      // 原来是 0.95，太亮晃眼，降到 0.55
       // 先白后彩：刚炸开是白热，随后变成彩色
       const whiten = Math.max(0, 1 - t * 3);
       const r = Math.round(255 * whiten + (140 + 60) * (1 - whiten));
@@ -493,18 +514,15 @@ const Background = (function () {
       g.fillStyle = 'hsla(' + s.hue + ', 100%, 78%, 1)';
       g.fill();
 
-      // 中心亮芯
-      g.fillStyle = 'rgba(255,255,255,0.9)';
-      g.beginPath();
-      g.arc(0, 0, size * 0.42, 0, Math.PI * 2);
-      g.fill();
+      // 不再填中心白芯 —— 原来 0.9 白的圆点在小星星上非常刺眼，
+      // 现在改成很淡的一层高光，只留一点「星芯」的感觉。
 
-      // 十字芒：让它在暗处更「闪」
-      g.strokeStyle = 'hsla(' + s.hue + ', 100%, 85%, 0.85)';
-      g.lineWidth = 1.2;
+      // 十字芒：让它在暗处更「闪」（亮度降低，避免晃眼）
+      g.strokeStyle = 'hsla(' + s.hue + ', 100%, 85%, 0.40)';
+      g.lineWidth = 1.0;
       g.beginPath();
-      g.moveTo(-size * 2.2, 0); g.lineTo(size * 2.2, 0);
-      g.moveTo(0, -size * 2.2); g.lineTo(0, size * 2.2);
+      g.moveTo(-size * 2.0, 0); g.lineTo(size * 2.0, 0);
+      g.moveTo(0, -size * 2.0); g.lineTo(0, size * 2.0);
       g.stroke();
 
       g.restore();
@@ -547,6 +565,13 @@ const Background = (function () {
    */
   function applyReveal() {
     // ---- 圆盘：星星逐颗点亮 ----
+    //
+    // 每「块」不再画成方块，而是裁成一颗五角星 ——
+    // 完成度涨上去，曲绘是被一片片小星星拼出来的。
+    //
+    // 做法：为每块建立一个星形路径 → clip → 只把这块区域画上去。
+    // 星形比方块小（内缩），所以相邻星星之间会留一点灰度空隙，
+    // 整体看起来像「星点阵」而不是「马赛克」。
     if (discCanvas && discColor && discBlocks.length && Math.abs(progress - discLastApplied) >= 0.00005) {
       discLastApplied = progress;
       const ctx = discCanvas.getContext('2d');
@@ -554,10 +579,15 @@ const Background = (function () {
         const b = discBlocks[discCursor++];
         b.revealed = true;
 
-        // 点亮这一小块曲绘
+        // 用星形裁剪这一小块，再画曲绘
+        ctx.save();
+        ctx.beginPath();
+        starPath(ctx, b.x + b.w / 2, b.y + b.h / 2, b.w * 0.62, b.h * 0.62);
+        ctx.clip();
         ctx.drawImage(discColor, b.x, b.y, b.w, b.h, b.x, b.y, b.w, b.h);
+        ctx.restore();
 
-        // 同时炸出一簇小烟花（见 spawnRevealBurst）
+        // 炸星星 + 小烟花（透明度已调低，避免晃眼）
         spawnRevealBurst(b.x + b.w / 2, b.y + b.h / 2, discSpace);
       }
     }
