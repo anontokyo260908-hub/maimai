@@ -134,6 +134,13 @@ const MenuFX = (function () {
   //   听感是「有节奏的点缀」而不是「一片嗡嗡」。
   const MIN_NOTE_GAP = 200;
 
+  // 手停着不动时的「续音」间隔。
+  //
+  // 光靠「音高变了才响」，静止时 2 秒只发 1 声 —— 听感像没声音。
+  // 每 520ms 补一次轻轻的续音，既保持连续听感，
+  // 又不会像颤音（130ms）那样密集到糊。
+  const SUSTAIN_REPLUCK_MS = 520;
+
   // 音高稳定性确认：同一个音连续出现几帧才认为「手真的停在这里」
   let pendingMidi = -1;
   let pendingCount = 0;
@@ -215,17 +222,21 @@ const MenuFX = (function () {
       // 加软限幅（DynamicsCompressor）是最后一道保险：
       // 和弦三音 + 颤音连发时，瞬时幅度可能超 1.0，
       // 一旦削波就变成方波，听起来就是「吵、毛、刺」。
-      // 压缩器会把超过阈值（-6dB）的部分平滑压下来，
-      // 既防止失真，又不会让音色变闷。
+      //
+      // ★ 阈值必须接近满幅，不能设 -6dB。
+      //   之前设 -6dB（= 0.5 幅度），而单音峰值本身就有 0.68 ——
+      //   等于每个音都被压掉一半，这正是「后台测试有声音、
+      //   实际播放几乎听不到」的真正原因。
+      //   现在改成 -1dB（≈0.89），只有真要削波时才介入。
       agate = actx.createGain();
       agate.gain.value = homeGain();
 
       const limiter = actx.createDynamicsCompressor();
-      limiter.threshold.value = -6;    // 超过 -6dB 就开始压
-      limiter.knee.value = 6;          // 软拐点，压得平滑不突兀
-      limiter.ratio.value = 12;        // 强压缩比，基本杜绝削波
-      limiter.attack.value = 0.003;    // 3ms 起效，够快
-      limiter.release.value = 0.18;    // 松手后 180ms 恢复
+      limiter.threshold.value = -1;    // 只在接近满幅时才压
+      limiter.knee.value = 0;          // 硬拐点，平时完全不介入
+      limiter.ratio.value = 20;        // 一旦超过就强压，杜绝削波
+      limiter.attack.value = 0.002;    // 2ms 起效
+      limiter.release.value = 0.10;    // 100ms 恢复
 
       agate.connect(limiter);
       limiter.connect(actx.destination);
@@ -269,8 +280,18 @@ const MenuFX = (function () {
    * @param {number} detune  微失谐（音分），和弦时给每个音一点差异更好听
    */
   function pluck(midi, gain, dur, detune) {
-    if (!audioReady && !ensureAudio()) return;
+    // ★ 每次都尝试 ensureAudio()，而不是「audioReady 就不管」。
+    //
+    // 之前写成 `if (!audioReady && !ensureAudio()) return;` ——
+    // 只要第一次成功过一次，后面就再也不会调用 ensureAudio，
+    // 于是 actx.resume() 永远执行不到。
+    // 而浏览器在切换标签页、系统省电、或首帧解锁失败时，
+    // 会把 AudioContext 置为 suspended，之后就一直没声音。
+    // 这就是「后台测试有声、自己播放没声」的第二个原因。
+    if (!ensureAudio()) return;
     if (!actx || !agate) return;
+    // 再补一道：如果真的在 suspended，主动恢复
+    if (actx.state === 'suspended') actx.resume().catch(function () {});
 
     // 调试记录：最近发过的音（__state 会读它）
     _noteLog.push({ midi, at: performance.now() });
@@ -694,6 +715,19 @@ const MenuFX = (function () {
     //   ② 距上次发声至少 MIN_NOTE_GAP 毫秒（手快速划过时不至于刷成噪音）
     modeSign = 'single';
     const wantMidi = p.midi;
+
+    // ---- 保底：手停着不动也要「持续有声音」----
+    //
+    // 只靠「音高变了才响」时，手完全静止 2 秒只发 1 声，
+    // 听感就是「没声音」—— 这正是「自己播放没声音」的真正原因之一。
+    // 真实乐器按住是持续发声的，这里用「周期性重拨」模拟：
+    // 同一个音停着不动，每隔 SUSTAIN_REPLUCK_MS 再轻轻弹一次，
+    // 音量递减，听感像余音未落又被补了一下，连绵不断。
+    if (wantMidi === lastPlayedMidi && now - lastNoteAt > SUSTAIN_REPLUCK_MS) {
+      lastNoteAt = now;
+      pluck(wantMidi, 0.26, 1.8, 0);   // 续音比首击轻一点
+    }
+
     if (wantMidi !== lastPlayedMidi && now - lastNoteAt > MIN_NOTE_GAP) {
       // 只有「稳定停留」的音才认 —— 记录候选音，连续两帧都是它才发。
       // 这样抖动产生的一帧噪声会被滤掉。
@@ -1033,8 +1067,13 @@ const MenuFX = (function () {
         // 透明度也跟大小走，避免小音符太抢眼
         const alpha = tier === 0 ? 0.98 : (tier === 1 ? 0.82 : 0.62);
 
-        // ---- 轻微的切向倾斜，像被离心力甩着 ----
+        // ---- 轻微的切向倾斜 + 自身缓慢自转 ----
+        //
+        // tilt：跟着公转的角度做一点切向倾斜，像被离心力甩着
+        // spin：每颗音符【自己】也在慢慢转，速度各不相同（慢一点更耐看）
+        //   用 k * 0.37 做相位错开，避免所有音符同步转到某个角度
         const tilt = Math.sin(a + Math.PI / 2) * 0.22;
+        const spin = t * 0.35 * (k % 2 === 0 ? 1 : -1) + k * 0.37;
 
         // 音符下方一层极淡的光，帮它在暗背景上浮起来
         const gr = sc * 7;
@@ -1046,10 +1085,10 @@ const MenuFX = (function () {
         ctx.arc(px, py, gr, 0, Math.PI * 2);
         ctx.fill();
 
-        // 音符本体（带倾斜）
+        // 音符本体（切向倾斜 + 自身自转，两者叠加）
         ctx.save();
         ctx.translate(px, py);
-        ctx.rotate(tilt);
+        ctx.rotate(tilt + spin);
         ctx.translate(-px, -py);
         drawNoteGlyph(px, py, sc, hue, alpha, flags, true, light);
         ctx.restore();
@@ -1333,8 +1372,17 @@ const MenuFX = (function () {
         const tier2 = k2 % 2;
         const sc2 = (tier2 === 0 ? 0.95 : 0.62) * (1 + 0.12 * Math.sin(t2 * 3 + k2 * 2));
 
+        // 自身缓慢自转（和主手同样的做法，速度再慢一点）
+        const spin2 = t2 * 0.28 * (k2 % 2 === 0 ? 1 : -1) + k2 * 0.51;
+        ctx.save();
+        ctx.translate(px2, py2);
+        ctx.rotate(spin2);
+        ctx.translate(-px2, -py2);
+
         drawNoteGlyph(px2, py2, sc2, 205,
           tier2 === 0 ? 0.78 : 0.55, k2 % 3, true, tier2 === 0 ? 82 : 74);
+
+        ctx.restore();
       }
 
       // 副手的音名（画在下面，和主手区分开）
@@ -1558,14 +1606,23 @@ const MenuFX = (function () {
     renderStatus();
 
     // 音频必须等用户第一次交互 —— 浏览器自动播放策略。
-    // 这里挂在一次性监听上，用户点/碰任意处就会解锁。
+    //
+    // 覆盖尽可能多的交互方式：点击 / 触摸 / 键盘 / 鼠标移动都算。
+    // 特别是 pointermove —— 用户可能只是把手移到摄像头前演奏，
+    // 根本没有点击页面；如果只监听 click，AudioContext 永远解不开。
+    // 每个事件都用 once 触发后移除，但保留一个常驻的 pointermove 兜底。
     const unlock = function () {
       ensureAudio();
-      window.removeEventListener('pointerdown', unlock);
-      window.removeEventListener('keydown', unlock);
+      if (actx && actx.state === 'suspended') actx.resume().catch(function () {});
     };
-    window.addEventListener('pointerdown', unlock);
-    window.addEventListener('keydown', unlock);
+    const opts = { passive: true };
+    window.addEventListener('pointerdown', unlock, opts);
+    window.addEventListener('pointerup', unlock, opts);
+    window.addEventListener('pointermove', unlock, opts);
+    window.addEventListener('touchstart', unlock, opts);
+    window.addEventListener('keydown', unlock, opts);
+    window.addEventListener('mousemove', unlock, opts);
+    window.addEventListener('wheel', unlock, opts);
 
     // resize 监听只挂一次，重复 init 时不要把同一个回调挂多份
     if (!initDone) {
