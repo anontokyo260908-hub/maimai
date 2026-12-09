@@ -111,6 +111,7 @@ const HitFX = (function () {
     // 尺寸比之前小很多：五角星 8~11（原来 11~16 明显太大），
     // 四角星 4~6（原来 5.5~9）。四角星躲在五角星之间的空档里，
     // 才有「大星为主、碎星为辅」的层次，而不是挤成一团。
+    const nFive = style.five;
     const nFour = style.four;
 
     // ---- 上下左右：大五角星 ----
@@ -361,7 +362,22 @@ const HitFX = (function () {
     };
   }
 
-  return { spawn, draw, clear, count, __debug };
+  /** 调试用：每颗星的飞行方向（度），用来检查十字对称 */
+  function __angles() {
+    const toDeg = function (vx, vy) {
+      let d = Math.atan2(vy, vx) * 180 / Math.PI;
+      if (d < 0) d += 360;
+      return Math.round(d);
+    };
+    return {
+      five: stars.filter(function (s) { return s.kind === 'five'; })
+        .map(function (s) { return toDeg(s.vx, s.vy); }).sort(function (a, b) { return a - b; }),
+      four: stars.filter(function (s) { return s.kind === 'four'; })
+        .map(function (s) { return toDeg(s.vx, s.vy); }).sort(function (a, b) { return a - b; }),
+    };
+  }
+
+  return { spawn, draw, clear, count, __debug, __angles };
 })();
 
 
@@ -416,24 +432,27 @@ const HoldFX = (function () {
       });
     }
 
-    // ---- 随机外飞光点 ----
+    // ---- 随机外飞的小五角星 ----
+    //
+    // 参考图里长按期间喷的是小五角星，不是光斑。
+    // 尺寸回到之前「小五角星」的量级（3.2~6.5），
+    // 比打击特效的大五角星（8~11）小一号，两者不会混淆。
     if (now - lastMoteAt > MOTE_EVERY) {
       lastMoteAt = now;
       const ang = random(TWO_PI);
-      // 初速 2.4~5.2：比打击碎片的 6 小一点，但阻力更小（见 draw），
-      // 所以最终飞得更远
+      // 初速 2.4~5.2：阻力小（见 draw），所以最终飞得远
       const sp = random(2.4, 5.2);
       motes.push({
         x, y,
         ox: x, oy: y,                  // 出生点，__debug 用来算飞行距离
         vx: cos(ang) * sp,
         vy: sin(ang) * sp,
-        size: random(3.8, 7.8),        // 明显比打击碎片大
+        size: random(3.2, 6.5),        // 小五角星
         start: now,
         life: random(760, 1180),       // 活得久 → 飞得远
         col: c,
         angle: ang,
-        spin: random(-0.12, 0.12),
+        spin: random(-0.16, 0.16),     // 小星星转得快一点，有灵气
       });
     }
   }
@@ -486,11 +505,15 @@ const HoldFX = (function () {
       const a = 235 * (1 - t) * (1 - t * 0.25);
       const s = m.size * (1 - t * 0.35);
 
-      // 光点本体：暖白核心 + 判定色外圈
-      fill(color(m.col[0], m.col[1], m.col[2], a * 0.55));
-      circle(m.x, m.y, s * 2.1);
-      fill(color(255, 255, 255, a));
-      circle(m.x, m.y, s * 0.95);
+      // 外圈光晕（判定色），让星星在暗背景上浮起来
+      push();
+      noStroke();
+      fill(color(m.col[0], m.col[1], m.col[2], a * 0.30));
+      circle(m.x, m.y, s * 3.2);
+      pop();
+
+      // 小五角星本体
+      drawHoldStar(m.x, m.y, m.angle, s, m.col, a);
     }
     pop();
   }
@@ -498,6 +521,37 @@ const HoldFX = (function () {
   /** 当前活跃数量（调试用） */
   function count() {
     return waves.length + motes.length;
+  }
+
+  /**
+   * 长按用的小五角星。
+   *
+   * 和打击特效的大五角星同一套形状（外点/内点交替），
+   * 只是更小、更亮，并且中心填白 —— 小尺寸下纯色会糊成一团，
+   * 有个亮芯才看得出是「星」。
+   */
+  function drawHoldStar(x, y, angle, s, col, alpha) {
+    push();
+    translate(x, y);
+    rotate(angle);
+    noStroke();
+
+    fill(color(col[0], col[1], col[2], alpha));
+    beginShape();
+    for (let i = 0; i < 5; i++) {
+      const a1 = -HALF_PI + i * TWO_PI / 5;
+      vertex(cos(a1) * s, sin(a1) * s);
+      const a2 = a1 + TWO_PI / 10;
+      vertex(cos(a2) * s * 0.42, sin(a2) * s * 0.42);
+    }
+    endShape(CLOSE);
+
+    // 星芯的亮点：小尺寸下必须有，否则看不出是星
+    noStroke();
+    fill(255, 255, 255, alpha * 0.75);
+    circle(0, 0, s * 0.62);
+
+    pop();
   }
 
   /** 调试用：光波/光点的数量与最远飞行距离 */

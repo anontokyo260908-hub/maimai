@@ -85,6 +85,24 @@ const Background = (function () {
   let discCursor = 0;        // 圆盘已点亮的块数
 
   // -------------------------------------------------------------------------
+  // 点亮时的「星星 + 小烟花」特效
+  // -------------------------------------------------------------------------
+  //
+  // 圆盘上的方块被点亮时，不只是把像素换上彩色，还要：
+  //   · 在原位闪一颗星芒（五角星 + 十字芒）—— 这就是「一片片星星亮起」
+  //   · 炸出几个小烟花粒子，向四周飞散
+  //
+  // 用池子管理，上限见 STAR_POOL，超了就不再加 ——
+  // 否则一次涨很多完成度会瞬间生成几千个粒子把浏览器卡死。
+  const STAR_POOL = 260;
+  let revealBursts = [];     // 星星闪光
+  let revealSparks = [];     // 烟花粒子
+
+  // 圆盘方块用的是「圆盘自身像素坐标」，绘制时要变换到屏幕。
+  // 这里记录当前圆盘在屏幕上的位置与缩放，spawn 时一并算好。
+  let discSpace = { cx: 0, cy: 0, r: 0, size: 1 };
+
+  // -------------------------------------------------------------------------
   // 加载
   // -------------------------------------------------------------------------
   /**
@@ -355,6 +373,153 @@ const Background = (function () {
   }
 
   // -------------------------------------------------------------------------
+  // 点亮的星星 + 烟花
+  // -------------------------------------------------------------------------
+  /**
+   * 在圆盘的某一点炸出一颗星 + 几粒烟花。
+   *
+   * @param {number} bx,by 方块中心（圆盘像素坐标）
+   * @param {object} space { cx, cy, r, size } 圆盘在屏幕上的位置
+   */
+  function spawnRevealBurst(bx, by, space) {
+    if (!space || !space.r) return;
+    if (revealBursts.length >= STAR_POOL) return;
+
+    // 圆盘像素坐标 → 屏幕坐标
+    // 圆盘把 size×size 的图缩放到直径 2r 画在 (cx,cy)，所以：
+    //   screenX = cx - r + (bx / size) * 2r
+    const sc = (2 * space.r) / Math.max(1, space.size);
+    const sx = space.cx - space.r + bx * sc;
+    const sy = space.cy - space.r + by * sc;
+
+    const now = (typeof millis === 'function') ? millis() : Date.now();
+
+    // ---- 星星本体：一个会放大再淡出的星芒 ----
+    revealBursts.push({
+      x: sx, y: sy,
+      start: now,
+      life: 620 + Math.random() * 260,
+      size: 7 + Math.random() * 9,        // 星星大小
+      rot: Math.random() * Math.PI,       // 初始旋转（避免所有星都一样）
+      // 从冷色到暖色随机：和曲绘的彩光混在一起更自然
+      hue: 180 + Math.random() * 120,
+    });
+
+    // ---- 烟花粒子：3~5 粒向外飞 ----
+    const n = 3 + Math.floor(Math.random() * 3);
+    for (let i = 0; i < n; i++) {
+      if (revealSparks.length >= STAR_POOL * 2) break;
+      const a = Math.random() * Math.PI * 2;
+      const sp = 0.5 + Math.random() * 1.7;
+      revealSparks.push({
+        x: sx, y: sy,
+        vx: Math.cos(a) * sp,
+        vy: Math.sin(a) * sp,
+        start: now,
+        life: 380 + Math.random() * 320,
+        size: 1.4 + Math.random() * 2.0,
+        hue: 180 + Math.random() * 120,
+      });
+    }
+  }
+
+  /**
+   * 画星星和烟花。
+   *
+   * 这一层画在圆盘【之上】（由 game.js 在 drawDiscArt 之后调用），
+   * 所以用的是屏幕坐标，不受圆盘裁剪影响。
+   */
+  function drawRevealFx() {
+    if (!revealBursts.length && !revealSparks.length) return;
+    const now = (typeof millis === 'function') ? millis() : Date.now();
+    const g = drawingContext;
+    if (!g) return;
+
+    g.save();
+    g.globalCompositeOperation = 'lighter';
+
+    // ---------- 烟花粒子 ----------
+    for (let i = revealSparks.length - 1; i >= 0; i--) {
+      const p = revealSparks[i];
+      const t = (now - p.start) / p.life;
+      if (t >= 1) { revealSparks.splice(i, 1); continue; }
+      if (t < 0) continue;
+
+      p.x += p.vx;
+      p.y += p.vy;
+      p.vx *= 0.94;
+      p.vy *= 0.94;
+
+      const a = (1 - t) * 0.95;
+      // 先白后彩：刚炸开是白热，随后变成彩色
+      const whiten = Math.max(0, 1 - t * 3);
+      const r = Math.round(255 * whiten + (140 + 60) * (1 - whiten));
+      const gg = Math.round(255 * whiten + 220 * (1 - whiten));
+      const b = Math.round(255 * whiten + 255 * (1 - whiten));
+      g.fillStyle = 'rgba(' + r + ',' + gg + ',' + b + ',' + a.toFixed(3) + ')';
+      g.beginPath();
+      g.arc(p.x, p.y, p.size * (1 - t * 0.5), 0, Math.PI * 2);
+      g.fill();
+    }
+
+    // ---------- 星星 ----------
+    for (let i = revealBursts.length - 1; i >= 0; i--) {
+      const s = revealBursts[i];
+      const t = (now - s.start) / s.life;
+      if (t >= 1) { revealBursts.splice(i, 1); continue; }
+      if (t < 0) continue;
+
+      // 先快速胀开（0~0.25），之后缓慢淡出
+      const grow = t < 0.25 ? (t / 0.25) : 1;
+      const fade = t < 0.25 ? 1 : 1 - (t - 0.25) / 0.75;
+      const size = s.size * (0.4 + 0.6 * grow) * (1 + t * 0.5);
+      const a = fade * fade;
+
+      g.save();
+      g.translate(s.x, s.y);
+      g.rotate(s.rot + t * 0.8);
+      g.globalAlpha = a;
+
+      // 五角星
+      g.beginPath();
+      for (let k = 0; k < 5; k++) {
+        const a1 = -Math.PI / 2 + k * Math.PI * 2 / 5;
+        const x1 = Math.cos(a1) * size, y1 = Math.sin(a1) * size;
+        if (k === 0) g.moveTo(x1, y1); else g.lineTo(x1, y1);
+        const a2 = a1 + Math.PI / 5;
+        g.lineTo(Math.cos(a2) * size * 0.42, Math.sin(a2) * size * 0.42);
+      }
+      g.closePath();
+      g.fillStyle = 'hsla(' + s.hue + ', 100%, 78%, 1)';
+      g.fill();
+
+      // 中心亮芯
+      g.fillStyle = 'rgba(255,255,255,0.9)';
+      g.beginPath();
+      g.arc(0, 0, size * 0.42, 0, Math.PI * 2);
+      g.fill();
+
+      // 十字芒：让它在暗处更「闪」
+      g.strokeStyle = 'hsla(' + s.hue + ', 100%, 85%, 0.85)';
+      g.lineWidth = 1.2;
+      g.beginPath();
+      g.moveTo(-size * 2.2, 0); g.lineTo(size * 2.2, 0);
+      g.moveTo(0, -size * 2.2); g.lineTo(0, size * 2.2);
+      g.stroke();
+
+      g.restore();
+    }
+
+    g.restore();
+  }
+
+  /** 清空点亮特效（重开时用） */
+  function clearRevealFx() {
+    revealBursts.length = 0;
+    revealSparks.length = 0;
+  }
+
+  // -------------------------------------------------------------------------
   // 进度 → 点亮
   // -------------------------------------------------------------------------
   function setProgress(p) {
@@ -377,18 +542,23 @@ const Background = (function () {
    * 进度 → 点亮。
    *
    * 两层用不同规则：
-   *   圆盘（内屏）：细碎像素逐点点亮（REVEAL_UNITS=10100 块，每 0.01% 一块）
+   *   圆盘（内屏）：星星逐个点亮（10100 颗，每 0.01% 一颗），点亮时炸出小烟花
    *   毛玻璃（背景）：每涨 5% 点亮一条由下往上的带 + 光波特效
    */
   function applyReveal() {
-    // ---- 圆盘：细碎像素（保持不变） ----
+    // ---- 圆盘：星星逐颗点亮 ----
     if (discCanvas && discColor && discBlocks.length && Math.abs(progress - discLastApplied) >= 0.00005) {
       discLastApplied = progress;
       const ctx = discCanvas.getContext('2d');
       while (discCursor < discBlocks.length && discBlocks[discCursor].threshold <= progress) {
         const b = discBlocks[discCursor++];
         b.revealed = true;
+
+        // 点亮这一小块曲绘
         ctx.drawImage(discColor, b.x, b.y, b.w, b.h, b.x, b.y, b.w, b.h);
+
+        // 同时炸出一簇小烟花（见 spawnRevealBurst）
+        spawnRevealBurst(b.x + b.w / 2, b.y + b.h / 2, discSpace);
       }
     }
 
@@ -611,6 +781,10 @@ const Background = (function () {
     if (!hasArt()) return;
     const size = Math.max(8, Math.round(r * 2));
     buildDisc(size);
+
+    // 记下圆盘在屏幕上的位置，点亮特效要用它把「圆盘像素坐标」换成屏幕坐标
+    discSpace = { cx, cy, r, size };
+
     applyReveal();
     if (!discCanvas) return;
 
@@ -630,6 +804,7 @@ const Background = (function () {
   return {
     jacketCandidates, isRemoteUrl,
     load, setProgress, setDim, drawBackdrop, drawDiscArt, drawWave,
+    drawRevealFx, clearRevealFx,
     ready, hasArt, getProgress, invalidate,
     /** 调试用：查看当前点亮状态（不参与游戏逻辑） */
     stats() {
@@ -641,6 +816,10 @@ const Background = (function () {
         discRevealed: discCursor,
         bgStepPct: +(bgStepDone * BG_STEP * 100).toFixed(0),
         discBlockSize: discBlocks.length ? +discBlocks[0].w.toFixed(1) : 0,
+        // 点亮特效的实时数量
+        stars: revealBursts.length,
+        sparks: revealSparks.length,
+        discSpace: { cx: Math.round(discSpace.cx), cy: Math.round(discSpace.cy), r: Math.round(discSpace.r) },
       };
     },
   };

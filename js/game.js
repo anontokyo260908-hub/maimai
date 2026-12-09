@@ -1263,6 +1263,9 @@ function drawDisc() {
   //    教程模式：不显示曲绘，只留一圈边框，避免干扰读音符
   if (!isTutorialMode() && typeof Background !== 'undefined' && Background.hasArt()) {
     Background.drawDiscArt(centerX, centerY, discRadius);
+    // 点亮时的星星 + 小烟花。
+    // 画在圆盘【之后】且不裁剪 —— 星星要能炸到圆盘外面才好看。
+    if (typeof Background.drawRevealFx === 'function') Background.drawRevealFx();
   }
 
   push();
@@ -4252,6 +4255,7 @@ function startTutorial(fromIndex) {
   emptyEffects = [];
   if (typeof HitFX !== 'undefined') HitFX.clear();
   if (typeof HoldFX !== 'undefined') HoldFX.clear();
+  if (typeof Background !== 'undefined' && Background.clearRevealFx) Background.clearRevealFx();
   notes = [];
 
   updateScore();
@@ -4292,6 +4296,7 @@ function startGame() {
   emptyEffects = [];
   if (typeof HitFX !== 'undefined') HitFX.clear();
   if (typeof HoldFX !== 'undefined') HoldFX.clear();
+  if (typeof Background !== 'undefined' && Background.clearRevealFx) Background.clearRevealFx();
 
   updateScore();
   updateJudgeHud();   // 内部会连带刷新完成度显示
