@@ -518,7 +518,8 @@ const FIRST_NOTE_BEAT = 3;        // 第 3 拍是第一个重音
 
       const spread = lerp(TOUCH_ARROW_SPREAD_MAX, TOUCH_ARROW_SPREAD_MIN, pIn);
       const arrowLen = lerp(TOUCH_ARROW_LEN_MAX, TOUCH_ARROW_LEN_MIN, pIn);
-      const col = atHit ? color(255, 255, 255) : color(0, 212, 255);
+      // 和正式游玩一致：黄色（TOUCH_COLOR），高亮时白色
+      const col = atHit ? color(255, 255, 255) : color(TOUCH_COLOR);
       const pulse = 0.5 + 0.5 * sin(elapsed / 90);
 
       push();
@@ -527,7 +528,7 @@ const FIRST_NOTE_BEAT = 3;        // 第 3 拍是第一个重音
       // ---- 中心圆 ----
       noFill();
       stroke(col);
-      strokeWeight(atHit ? 3.2 : 2.2);
+      strokeWeight(atHit ? 6 : 4.2);
       circle(0, 0, TOUCH_CORE_R * 2);
 
       if (atHit) {
@@ -539,7 +540,7 @@ const FIRST_NOTE_BEAT = 3;        // 第 3 拍是第一个重音
       // ---- 四个箭头 ----
       noFill();
       stroke(col);
-      strokeWeight(atHit ? 3 : 2.2);
+      strokeWeight(atHit ? 5.4 : 3.8);
       for (let k = 0; k < 4; k++) {
         const a = k * PI / 2 - PI / 2;
         const ux = Math.cos(a), uy = Math.sin(a);
@@ -560,10 +561,15 @@ const FIRST_NOTE_BEAT = 3;        // 第 3 拍是第一个重音
       }
 
       if (atHit) {
+        // 高亮时：更粗的扩散圈 + 外层光晕，让「就是现在」非常明显
         noFill();
-        stroke(color(255, 255, 255, 110 + 90 * pulse));
-        strokeWeight(1.6);
+        stroke(color(255, 255, 255, 130 + 110 * pulse));
+        strokeWeight(3.4);
         circle(0, 0, (TOUCH_CORE_R + 26 + 14 * pulse) * 2);
+
+        stroke(color(255, 213, 74, 70 + 60 * pulse));
+        strokeWeight(2);
+        circle(0, 0, (TOUCH_CORE_R + 40 + 18 * pulse) * 2);
       }
 
       pop();

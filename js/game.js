@@ -1439,15 +1439,19 @@ function drawTouchZoneGrid(now) {
     const alpha = Math.max(baseAlpha, hotAlpha);
 
     noFill();
-    // 底纹：平时淡白，有音符接近时转青色（青色格子 = 有触摸音符要来）
+    // 底纹：平时淡白；有触摸音符接近时，这个格子转【黄色】高亮，
+    // 和音符本体同色，一眼能看出「音符要落在这一格」。
     if (p === undefined) {
       stroke(255, 255, 255, alpha);
     } else {
-      const gc = color(TOUCH_GRID_COLOR);
+      const gc = color(TOUCH_COLOR);
       gc.setAlpha(alpha);
       stroke(gc);
+      strokeWeight(2.4);
+      // 高亮时格子再粗一点，越接近判定时刻越明显
+      strokeWeight(constrain(2.4 + 2.2 * Math.max(0, 1 - Math.abs(p - 1) * 2.2), 2.4, 4.6));
     }
-    strokeWeight(p === undefined ? 1.2 : 2.4);
+    strokeWeight(p === undefined ? 1.2 : (typeof strokeWeight === 'function' ? undefined : undefined) || 2.4);
 
     const s2 = hexR * 0.94;
 
@@ -1766,7 +1770,7 @@ function drawTouchNote(n, now) {
   // ---------- ① 中心圆 ----------
   noFill();
   stroke(col);
-  strokeWeight(atHit ? 5.2 : 3.8);
+  strokeWeight(atHit ? 6 : 4.2);
   circle(0, 0, TOUCH_CORE_R * 2);
 
   // 命中时中心填一点，强调「就是现在」
@@ -1779,7 +1783,7 @@ function drawTouchNote(n, now) {
   // ---------- ② 四个箭头（上右下左），尖端朝圆心 ----------
   noFill();
   stroke(col);
-  strokeWeight(atHit ? 4.8 : 3.4);
+  strokeWeight(atHit ? 5.4 : 3.8);
   for (let k = 0; k < 4; k++) {
     const a = k * PI / 2 - PI / 2;          // -90°, 0°, 90°, 180°
     const ux = Math.cos(a), uy = Math.sin(a);
@@ -1802,12 +1806,16 @@ function drawTouchNote(n, now) {
     endShape(CLOSE);
   }
 
-  // ---------- ③ 命中扩散 ----------
+  // ---------- ③ 命中扩散（高亮时更粗 + 外层光晕） ----------
   if (atHit) {
     noFill();
-    stroke(color(255, 255, 255, (110 + 90 * pulse) * fade));
-    strokeWeight(2.4);
+    stroke(color(255, 255, 255, (130 + 110 * pulse) * fade));
+    strokeWeight(3.4);
     circle(0, 0, (TOUCH_CORE_R + 26 + 14 * pulse) * 2);
+
+    stroke(color(255, 213, 74, (70 + 60 * pulse) * fade));
+    strokeWeight(2);
+    circle(0, 0, (TOUCH_CORE_R + 40 + 18 * pulse) * 2);
   }
 
   pop();
@@ -3363,7 +3371,13 @@ function applyJudge(note, type, now, opts) {
   //
   // 判定点 = 这个音符对应的外圈按键位置，固定不动。
   let pos;
-  if (o.atAngle !== undefined) {
+  if (o.atX !== undefined && o.atY !== undefined) {
+    pos = { x: o.atX, y: o.atY };
+  } else if (note.type === 'touch') {
+    // 触摸音符在外圈没有角度概念（targetAngle 恒为 0），
+    // 按角度算会全部堆在顶点 —— 这就是之前「特效跑到右上角」的原因。
+    pos = touchZonePosition(note.zone, note.zoneIndex);
+  } else if (o.atAngle !== undefined) {
     pos = polarPosition(o.atAngle, o.atRadius === undefined ? judgeRadius : o.atRadius);
   } else {
     const ang = note.targetAngle !== undefined ? note.targetAngle : note.angle;
