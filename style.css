@@ -1049,11 +1049,15 @@ input[type="range"]::-moz-range-thumb {
   font-variant-numeric: tabular-nums;
 }
 
-/* 教程倒计时显示期间，把 combo 挪开避免叠在数字上 */
-body.counting-down #combo-box {
-  top: 72%;
-  opacity: 0.35;
-  transition: all 0.2s ease;
+/* 教程文字/倒计时显示期间，combo 只减淡，【绝不移位】。
+ *
+ * 之前这里写了 top: 72%，导致连击数在 321 倒计时和讲解文字出现时
+ * 突然从屏幕中央跳到下方，看起来很晃。
+ * 现在只改透明度和层级，位置完全不动。 */
+body.counting-down #combo-box,
+body.tip-showing #combo-box {
+  opacity: 0.3;
+  transition: opacity 0.25s ease;
 }
 
 /* --------------------------------------------------------------------------

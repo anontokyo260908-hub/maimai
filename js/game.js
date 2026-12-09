@@ -1434,11 +1434,23 @@ function drawTouchZoneGrid(now) {
     strokeWeight(p === undefined ? 1.2 : 2.2);
 
     const s2 = hexR * 0.94;
+
     if (shape === 'square') {
+      // 方块必须能完整包住音符，否则音符会「露到格子外面」。
+      //
+      // 音符最大外沿 = 箭头跨度 + 箭长（含描边余量）
+      // 方块半边长 = 该值 + 4px 内边距
+      // 同时不超过「相邻格间距的一半 × 0.92」，避免和邻格粘在一起。
+      // 音符最大外沿（含 2px 描边余量）
+      const noteR = TOUCH_ARROW_SPREAD_MAX + TOUCH_ARROW_LEN_MAX + 2;
+      // 方块半边长：包住音符 + 2px 内边距，但不超过格间距的一半（留 4px 缝）
+      const gapHalf = 71 / 2 - 2;
+      const half = Math.min(noteR + 2, gapHalf);
+
       push();
       translate(pos.x, pos.y);
       rotate(pos.ang + PI / 4);
-      rect(-s2 * 0.78, -s2 * 0.78, s2 * 1.56, s2 * 1.56, 6);
+      rect(-half, -half, half * 2, half * 2, 6);
       pop();
     } else if (shape === 'diamond') {
       push();
@@ -1697,10 +1709,14 @@ const TOUCH_CORE_R = 13;      // 中心圆半径
 // 否则 V 形箭头会戳到格子外面，看起来不像「在格子中间」。
 //   格子外接半径 ≈ 207 * 0.19 * 0.94 ≈ 37px
 //   跨度 24~14 + 箭长 11~7 = 最外 35~21px，正好在格子内
-const TOUCH_ARROW_SPREAD_MAX = 24;
-const TOUCH_ARROW_SPREAD_MIN = 14;
-const TOUCH_ARROW_LEN_MAX = 11;
-const TOUCH_ARROW_LEN_MIN = 7;
+// 尺寸要同时满足两件事：
+//   ① 音符（含描边）能完整落在方块里
+//   ② 方块不盖住相邻格（格间距 71px）
+// 所以音符最大外沿控制在 30px → 直径 60，方块取 66。
+const TOUCH_ARROW_SPREAD_MAX = 21;
+const TOUCH_ARROW_SPREAD_MIN = 12;
+const TOUCH_ARROW_LEN_MAX = 9;
+const TOUCH_ARROW_LEN_MIN = 6;
 const TOUCH_CORE_MAX = 46;    // 兼容旧判定逻辑（箭头初始跨度）
 const TOUCH_CORE_MIN = 20;
 
@@ -2502,11 +2518,28 @@ function drawHandIndicators(opts) {
     const pinching = isHandPinchingDirect(hand);
     const ratio = pinchRatio(hand);
 
+    // 手指状态（提前算，供腕点配色用）
+    const pointingNow = (() => {
+      if (hand.gesture === 'Pointing_Up') return true;
+      const p8 = hand.points[8], p12 = hand.points[12], p4 = hand.points[4], p0 = hand.points[0];
+      if (!p8 || !p12 || !p4 || !p0) return false;
+      const d8 = dist(p8.x, p8.y, p0.x, p0.y);
+      const d12 = dist(p12.x, p12.y, p0.x, p0.y);
+      const d4 = dist(p4.x, p4.y, p0.x, p0.y);
+      return d8 > d12 * 1.15 && d8 > d4 * 1.15;
+    })();
+
+    // 腕点配色：捏合金 / 手指粉 / 其它青
+    const wristColor = pinching
+      ? color(255, 213, 74, 190)
+      : (pointingNow ? color(255, 130, 200, 200) : color(0, 212, 255, 150));
+
     // ---------- ① 腕点光环 ----------
     const pulse = 0.5 + 0.5 * sin(millis() / 220);
     const ringR = pinching ? 34 + 6 * pulse : 26 + 4 * pulse;
     noFill();
-    stroke(pinching ? color(255, 213, 74, 190) : color(0, 212, 255, 130));
+    stroke(pinching ? color(255, 213, 74, 190)
+           : (pointingNow ? color(255, 130, 200, 170) : color(0, 212, 255, 130)));
     strokeWeight(pinching ? 3 : 2);
     circle(w.x, w.y, ringR);
 
@@ -2514,7 +2547,7 @@ function drawHandIndicators(opts) {
     noStroke();
     fill(255, 255, 255, 60);
     circle(w.x, w.y, 44);
-    fill(pinching ? color(255, 213, 74, 190) : color(0, 212, 255, 150));
+    fill(wristColor);
     circle(w.x, w.y, 26);
 
     // 十字准心：让「判定点到底在哪」一目了然
@@ -2584,12 +2617,32 @@ function drawHandIndicators(opts) {
     let stateText;
     let stateColor;
 
+    // ---- 是否在「用手指」----
+    // 判据二选一：
+    //   ① 模型分类为 Pointing_Up（食指朝上）
+    //   ② 食指明显比其他两指更靠前（伸出去的样子）
+    // 这种情况用粉色标出来，让玩家确认「星星期里认的是我的手指」。
+    const isPointing = (() => {
+      if (hand.gesture === 'Pointing_Up') return true;
+      const p8 = hand.points[8], p12 = hand.points[12], p4 = hand.points[4], p0 = hand.points[0];
+      if (!p8 || !p12 || !p4 || !p0) return false;
+      const d8 = dist(p8.x, p8.y, p0.x, p0.y);
+      const d12 = dist(p12.x, p12.y, p0.x, p0.y);
+      const d4 = dist(p4.x, p4.y, p0.x, p0.y);
+      // 食指比中指和拇指都长 15% 以上 → 判定为「伸出食指」
+      return d8 > d12 * 1.15 && d8 > d4 * 1.15;
+    })();
+
     if (slideHover && slideHover.state === 'grabbed') {
       stateText = '滑动中';
       stateColor = color(255, 213, 74);
     } else if (slideHover && slideHover.state === 'ready') {
       stateText = '可接星';
       stateColor = color(255, 213, 74);
+    } else if (isPointing) {
+      // 手指状态：粉色，和捏合的金色区分开
+      stateText = '手指';
+      stateColor = color(255, 130, 200);
     } else if (isFistNow) {
       stateText = '捏合';
       stateColor = color(255, 213, 74);

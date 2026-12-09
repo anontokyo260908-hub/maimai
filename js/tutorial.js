@@ -287,6 +287,9 @@ const FIRST_NOTE_BEAT = 3;        // 第 3 拍是第一个重音
     chartNotes = [];
     notes = [];
     paused = false;
+    // 清掉状态标记，避免退出后 combo 还保持半透明
+    document.body.classList.remove('counting-down');
+    document.body.classList.remove('tip-showing');
     // 关键：教程把 chartNotes 换成了课程音符，退出时必须标记，
     // 否则回到正式游戏后谱面是空的（音符一个都不出）。
     chartNeedsReload = true;
@@ -330,6 +333,8 @@ const FIRST_NOTE_BEAT = 3;        // 第 3 拍是第一个重音
 
     // ---------- 阶段二：练习 ----------
     setCountdown('');
+    // 讲解文字已经退出 → combo 恢复正常亮度
+    document.body.classList.remove('tip-showing');
 
     // 练习阶段的鼓点：按拍推进
     const practiceElapsed = elapsed - introMs;
@@ -412,6 +417,9 @@ const FIRST_NOTE_BEAT = 3;        // 第 3 拍是第一个重音
     void el0.offsetWidth;
     el0.classList.add('tip-anim');
 
+    // 讲解文字在显示 → combo 减淡（只改透明度，不改位置）
+    document.body.classList.add('tip-showing');
+
     const counter = el('tut-tip-count');
     if (counter) counter.textContent = `${idx + 1} / ${total}`;
   }
@@ -477,6 +485,8 @@ const FIRST_NOTE_BEAT = 3;        // 第 3 拍是第一个重音
       lastDemoCycle = cycleIdx;
       demoHeadHit = false;
       demoTailHit = false;
+      demoHoldTicking = false;
+      lastHoldDemoTick = 0;
     }
 
     // 演示位置和实际练习保持一致：底部右侧那个键
@@ -707,27 +717,29 @@ const FIRST_NOTE_BEAT = 3;        // 第 3 拍是第一个重音
         circle(head.x, head.y, 34 + 18 * pulse);
       }
 
-      // ---- 两个判定点的特效 ----
-      // 首判：头部压线（HEAD_AT 对齐重拍，所以这里放音是准的）
+      // ---- 两个判定点的特效（不放「嘟」声）----
+      // 之前首判/尾判各放一个短促音，玩家听起来就是「音符过了之后莫名其妙的嘟」。
+      // 现在改成和实际游玩一致：按住期间持续「嗒嗒嗒」，首尾只放特效。
       if (phase >= HEAD_AT && !demoHeadHit) {
         demoHeadHit = true;
         if (typeof HitFX !== 'undefined') HitFX.spawn(head.x, head.y, 'perfect');
-        if (typeof blip === 'function') blip(1046, 0.10, 0.26, 'sine', { slideTo: 1318 });
+        // 开始持续音（和实际 playHoldStartSound 一样）
+        if (typeof playHoldStartSound === 'function') playHoldStartSound();
+        demoHoldTicking = true;
       }
-      // 按住期间：每拍一声轻「嗒」，让玩家听到「一直按着」
-      if (holding && phase < TAIL_AT) {
-        const holdBeat = Math.floor((phase - HEAD_AT) * DEMO_CYCLE / BEAT_MS);
-        if (holdBeat !== lastHoldDemoBeat && holdBeat > 0) {
-          lastHoldDemoBeat = holdBeat;
-          if (typeof blip === 'function') blip(880, 0.04, 0.10, 'sine');
+      // 按住期间：和正式游玩同一个函数、同一个间隔（50ms 一声）
+      if (demoHoldTicking && phase < TAIL_AT) {
+        if (typeof playHoldTick === 'function' && millis() - lastHoldDemoTick > 50) {
+          lastHoldDemoTick = millis();
+          playHoldTick();
         }
       }
-      // 尾判：尾部压线（TAIL_AT 也对齐重拍）
+      // 尾判：只放特效 + 结束音（和正式 playHoldDoneSound 一致）
       if (phase >= TAIL_AT && !demoTailHit) {
         demoTailHit = true;
-        lastHoldDemoBeat = -1;
+        demoHoldTicking = false;
         if (typeof HitFX !== 'undefined') HitFX.spawn(tail.x, tail.y, 'perfect');
-        if (typeof blip === 'function') blip(1318, 0.12, 0.26, 'sine', { slideTo: 1760 });
+        if (typeof playHoldDoneSound === 'function') playHoldDoneSound();
       }
 
       pop();
@@ -777,7 +789,8 @@ const FIRST_NOTE_BEAT = 3;        // 第 3 拍是第一个重音
   let lastDemoHitCycle = -1;
   let lastDemoCycle = -1;    // 当前是第几轮演示循环
   let demoHeadHit = false;   // HOLD 演示：首判是否已触发
-  let lastHoldDemoBeat = -1;  // HOLD 演示：按住期间的节拍计数
+  let demoHoldTicking = false;  // HOLD 演示：是否正在持续发声
+  let lastHoldDemoTick = 0;     // HOLD 演示：上一次 tick 的时间
   let demoTailHit = false;   // HOLD 演示：尾判是否已触发
   const demoHitSlots = new Set();   // 本轮已放过特效的 slot
   let demoHitSlotCycle = -1;
