@@ -1007,9 +1007,10 @@ const MenuFX = (function () {
         const a = orbitAngle * 1.35 + spread;
 
         // ---- 半径：每个音符离手的距离不同 ----
-        // 用 k 取模做出「内外交错」：0,2,4 在内圈，1,3,5 在外圈
-        // 再加上正弦微扰，看起来是自然散布而不是同心圆
-        const ringOffset = (k % 3 === 0) ? 18 : (k % 3 === 1 ? -6 : 8);
+        // 用黄金角的等差序列（0.618 取模）决定内外档，
+        // 比 k%3 的循环更「散」—— 不会出现每 3 个就重复一次的规律感。
+        const frac = (k * 0.6180339887) % 1;
+        const ringOffset = (frac < 0.33 ? 20 : (frac < 0.66 ? -7 : 9));
         const wobble = Math.sin(t * 1.1 + k * 2.1) * 9;
         const r = baseR + ringOffset + wobble;
 
@@ -1017,14 +1018,15 @@ const MenuFX = (function () {
         const py = hand.y + Math.sin(a) * r * 0.62;   // 压扁成椭圆，有立体感
 
         // ---- 大小：明显不同 ----
-        // 三个档次循环 + 各自的呼吸，最大和最小差 2 倍以上
-        const tier = k % 3;
+        // 也是黄金角分配三档，避免「大中小大中小」这种可预测的节奏。
+        // 最大 1.85 / 最小 0.72，差 2.5 倍以上。
+        const tier = frac < 0.33 ? 0 : (frac < 0.66 ? 1 : 2);
         const baseSc = tier === 0 ? 1.85 : (tier === 1 ? 1.15 : 0.72);
         const breath = 1 + 0.14 * Math.sin(t * 3.2 + k * 1.7);
         const sc = baseSc * breath;
 
-        // ---- 时值：四分 / 八分 / 十六分都有 ----
-        const flags = k % 3;
+        // ---- 时值：四分 / 八分 / 十六分都有（用另一个序列，和大小不同步）----
+        const flags = (k * 5) % 3;
 
         // ---- 亮度：大的更亮，小的稍暗（有层次）----
         const light = tier === 0 ? 88 : (tier === 1 ? 80 : 72);
