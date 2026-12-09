@@ -340,6 +340,20 @@ input {
   color: var(--cyan);
 }
 
+/* 音频还没解锁时的高亮提示：告诉用户点一下页面才有声音。
+   浏览器规定必须有真实用户手势才能放音频，这不是 bug，
+   但用户不知道就会以为「游戏没声音」。 */
+.ms-hint-warn {
+  color: #ffd54a !important;
+  font-weight: 700;
+  animation: hintBlink 1.6s ease-in-out infinite;
+}
+
+@keyframes hintBlink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+
 /* 窄屏：状态条收紧 */
 @media (max-width: 560px) {
   #menu-status {

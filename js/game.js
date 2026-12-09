@@ -2272,24 +2272,30 @@ function drawHoldNote(n, now) {
   circle(head.x, head.y, 34);
   if (drawTailR > 0) circle(tail.x, tail.y, 34);
 
-  // ---- 按住中：持续光波 + 随机外飞光点 ----
+  // ---- 按住中：持续光波 + 烟花火花线 ----
   //
-  // 这是长按区别于 tap 的核心反馈：不是「响一下就没了」，
-  // 而是按住期间一直在发光、一直在往外溅火星。
-  // 交给 HoldFX 是因为它要维护跨帧的粒子池，不能画在这里。
+  // ★ 特效锚定在【判定点】，不是长按头部。
+  //
+  // 之前用 head.x / head.y —— 那是长条头部的实时位置，
+  // 按住的整段时间里它一直在往外圈滑，于是特效也跟着音符一起飞，
+  // 看起来是「特效粘在音符上」。但玩家的手一直停在判定圈上，
+  // 所以光波和火花应该固定在判定点，那才是「命中点」。
+  //
+  // 判定点 = 这个长按对应的外圈按键位置，判定期间固定不动。
   if (n.holding) {
+    const judgePos = polarPosition(n.angle, judgeRadius);
     if (typeof HoldFX !== 'undefined') {
-      HoldFX.emit(head.x, head.y, HOLD_COLOR_RGB);
+      HoldFX.emit(judgePos.x, judgePos.y, HOLD_COLOR_RGB);
     }
 
-    // 头部常驻的一圈高亮（不扩散，只是稳稳地亮着）
+    // 判定点常驻的一圈高亮（不扩散，只是稳稳地亮着）
     const pulse = 0.5 + 0.5 * sin(millis() / 90);
     noFill();
     const steady = color(HOLD_COLOR);
     steady.setAlpha(70 + 70 * pulse);
     stroke(steady);
     strokeWeight(3.5);
-    circle(head.x, head.y, 40 + 10 * pulse);
+    circle(judgePos.x, judgePos.y, 40 + 10 * pulse);
   }
 
   // ---- 视觉：按住时条身加一道内高光，看起来在「通电」 ----
@@ -2688,6 +2694,8 @@ let sfxGain = null;      // 音效总线
 function ensureSounds() {
   if (audioCtx) {
     if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+    // 暴露给首页复用（见 menu-fx.js 的 ensureAudio）
+    window.__gameAudioCtx = audioCtx;
     return;
   }
   try {
@@ -2703,6 +2711,14 @@ function ensureSounds() {
     sfxGain = audioCtx.createGain();
     sfxGain.gain.value = settings.sfxVolume;
     sfxGain.connect(masterGain);
+
+    // ★ 把 context 挂到 window 上，让首页（menu-fx.js）能复用同一个。
+    //
+    // 为什么重要：Chrome 对同一页面的 AudioContext 数量有限制，
+    // 而且【后创建的那个常常被静默挂起】——
+    // 表现就是「游戏内声音正常，首页完全没声音」。
+    // 首页复用这一个，就不会再创建第二个。
+    window.__gameAudioCtx = audioCtx;
 
     if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
     console.log('[音效] AudioContext 就绪，状态', audioCtx.state,

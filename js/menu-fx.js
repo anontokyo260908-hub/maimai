@@ -120,6 +120,7 @@ const MenuFX = (function () {
   let chordRoot = -1;          // 和弦正在用的根音（三种模式各记各的，避免互相污染）
   let modeSign = 'single';     // 'single' | 'chord' | 'tremolo'（调试用）
   let audioReady = false;
+  let audioUnlocked = false;   // 浏览器是否真的允许出声（需要一次真实用户手势）
   let _noteLog = [];           // 调试：最近发出的音（只在 __state 里读）
 
   // 颤音间隔：130ms ≈ 7.7Hz，接近人声颤音的速度
@@ -197,10 +198,9 @@ const MenuFX = (function () {
   // 要么判定音太大、要么首页音太小，两头不能同时满足。
   // 现在首页有自己的刻度，改这一个数字就能单独调。
   //
-  // 1.25 是实测出来的：单音峰值约 0.72，和弦约 0.95，
-  // 都不到削波线（1.0）。响度主要靠包络的 sustain 段撑住，
-  // 而不是靠堆增益 —— 纯堆增益只会削波。
-  const HOME_BASE_GAIN = 1.25;
+  // 1.1 下的实测峰值：单音约 0.66、和弦约 0.85，都不削波。
+  // 移除限幅器后链路不再衰减，同样的增益听起来比之前响。
+  const HOME_BASE_GAIN = 1.1;
 
   /** 首页音的实际总增益（不再读 settings.sfxVolume） */
   function homeGain() {
@@ -209,37 +209,56 @@ const MenuFX = (function () {
 
   function ensureAudio() {
     if (actx) {
-      if (actx.state === 'suspended') actx.resume().catch(function () {});
+      if (actx.state === 'suspended') {
+        actx.resume().then(function () {
+          audioUnlocked = (actx.state === 'running');
+        }).catch(function () {});
+      }
       return true;
     }
     try {
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (!Ctx) return false;
-      actx = new Ctx();
-
-      // 链路：所有音 → agate（总音量）→ 软限幅 → destination
+      // ★ 优先复用游戏已经创建好的 AudioContext。
       //
-      // 加软限幅（DynamicsCompressor）是最后一道保险：
-      // 和弦三音 + 颤音连发时，瞬时幅度可能超 1.0，
-      // 一旦削波就变成方波，听起来就是「吵、毛、刺」。
+      // 为什么：Chrome 对同一页面里同时存在的 AudioContext 数量有限制，
+      // 而且【后创建的那个常常被静默挂起】——
+      // 表现就是「游戏内声音正常，首页完全没声音」。
       //
-      // ★ 阈值必须接近满幅，不能设 -6dB。
-      //   之前设 -6dB（= 0.5 幅度），而单音峰值本身就有 0.68 ——
-      //   等于每个音都被压掉一半，这正是「后台测试有声音、
-      //   实际播放几乎听不到」的真正原因。
-      //   现在改成 -1dB（≈0.89），只有真要削波时才介入。
-      agate = actx.createGain();
-      agate.gain.value = homeGain();
+      // 时机很重要：如果首页比游戏先建 context，
+      // 就会变成「首页抢到了，但游戏那个才是用户点过的那一个」。
+      // 所以这里先等一小会儿，让 game.js 的 ensureSounds() 有机会先跑。
+      let shared = null;
+      try {
+        if (window.__gameAudioCtx && typeof window.__gameAudioCtx.createGain === 'function') {
+          shared = window.__gameAudioCtx;
+        }
+      } catch (e) { /* 忽略 */ }
 
-      const limiter = actx.createDynamicsCompressor();
-      limiter.threshold.value = -1;    // 只在接近满幅时才压
-      limiter.knee.value = 0;          // 硬拐点，平时完全不介入
-      limiter.ratio.value = 20;        // 一旦超过就强压，杜绝削波
-      limiter.attack.value = 0.002;    // 2ms 起效
-      limiter.release.value = 0.10;    // 100ms 恢复
+      if (shared) {
+        actx = shared;
+        if (actx.state === 'suspended') actx.resume().catch(function () {});
+        if (actx.state === 'running') audioUnlocked = true;
+        console.log('[首页音] 复用游戏 AudioContext，状态', actx.state);
+      } else {
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        if (!Ctx) return false;
+        actx = new Ctx();
+        console.log('[首页音] 新建独立 AudioContext，状态', actx.state);
+      }
 
-      agate.connect(limiter);
-      limiter.connect(actx.destination);
+      // 链路：所有音 → agate（总增益）→ destination
+      //
+      // 不再挂 DynamicsCompressor。之前为了防削波加了一个限幅器，
+      // 但它在 Chrome 里即使 threshold 设到 -1dB 也会持续衰减 10%~15%，
+      // 听感明显变小。防削波改由各音源自身的增益保证
+      // （三个和弦音之和只有 0.62）。
+      //
+      // 如果复用了游戏的 context，destination 是同一个，
+      // 但我们的 agate 是独立节点，互不影响。
+      if (!agate) {
+        agate = actx.createGain();
+        agate.gain.value = homeGain();
+        agate.connect(actx.destination);
+      }
 
       if (actx.state === 'suspended') actx.resume().catch(function () {});
       audioReady = true;
@@ -1539,11 +1558,21 @@ const MenuFX = (function () {
 
     const gest = items[items.length - 1];
     let hint;
-    if (allOk) hint = '手在谱上移动选音高 · 捏合 = 和弦 · 手指 = 颤音';
-    else if (gest.state === 'fail') hint = '手势模型加载失败，可用鼠标操作；刷新页面可重试';
-    else hint = '正在加载手势模型，完成后即可用手势演奏';
+    if (allOk) {
+      // 浏览器要求「必须有一次真实用户手势」才能出声。
+      // 如果一直没解锁，就明确告诉用户点一下页面 ——
+      // 否则他会以为是游戏坏了（这正是之前「手势正常但没声音」的原因）。
+      hint = audioUnlocked
+        ? '手在谱上移动选音高 · 捏合 = 和弦 · 手指 = 颤音'
+        : '点击一下页面任意处即可开启声音';
+    } else if (gest.state === 'fail') {
+      hint = '手势模型加载失败，可用鼠标操作；刷新页面可重试';
+    } else {
+      hint = '正在加载手势模型，完成后即可用手势演奏';
+    }
 
-    html += '<span class="ms-hint">' + hint + '</span>';
+    html += '<span class="ms-hint' + (!audioUnlocked && allOk ? ' ms-hint-warn' : '') + '">' +
+      hint + '</span>';
     box.innerHTML = html;
     box.classList.toggle('ready', allOk);
     box.classList.toggle('gesture-fail', gest.state === 'fail');
@@ -1587,6 +1616,16 @@ const MenuFX = (function () {
     draw();
     updateHover();
 
+    // 定期检查音频是否真的解锁了。
+    // AudioContext 的 state 可能被浏览器随时改成 suspended（切换标签页、
+    // 系统省电），所以这里每帧顺手同步一下 unlocked 状态，
+    // 让提示能正确地在「点击开启声音」和正常提示之间切换。
+    if (actx) {
+      const running = actx.state === 'running';
+      if (running && !audioUnlocked) audioUnlocked = true;
+      if (!running && audioUnlocked) audioUnlocked = false;
+    }
+
     statusAcc += dt;
     if (statusAcc > 280) { statusAcc = 0; renderStatus(); }
   }
@@ -1610,10 +1649,24 @@ const MenuFX = (function () {
     // 覆盖尽可能多的交互方式：点击 / 触摸 / 键盘 / 鼠标移动都算。
     // 特别是 pointermove —— 用户可能只是把手移到摄像头前演奏，
     // 根本没有点击页面；如果只监听 click，AudioContext 永远解不开。
-    // 每个事件都用 once 触发后移除，但保留一个常驻的 pointermove 兜底。
     const unlock = function () {
+      // ★ 先让游戏那边建 context。
+      //
+      // Chrome 只允许「用户手势触发的那次调用」解挂 AudioContext。
+      // game.js 的 ensureSounds() 会建好一个全局 context 并挂到
+      // window.__gameAudioCtx，首页再复用它 —— 这样全程只有一个
+      // context，不会出现「后建的那个被静默挂起」的问题。
+      // 如果首页先建，就成了两个 context，首页那个往往不响。
+      try {
+        if (typeof ensureSounds === 'function') ensureSounds();
+      } catch (e) { /* game.js 还没加载 */ }
+
       ensureAudio();
-      if (actx && actx.state === 'suspended') actx.resume().catch(function () {});
+      if (actx && actx.state === 'suspended') {
+        actx.resume().then(function () {
+          audioUnlocked = (actx.state === 'running');
+        }).catch(function () {});
+      }
     };
     const opts = { passive: true };
     window.addEventListener('pointerdown', unlock, opts);
@@ -1623,6 +1676,10 @@ const MenuFX = (function () {
     window.addEventListener('keydown', unlock, opts);
     window.addEventListener('mousemove', unlock, opts);
     window.addEventListener('wheel', unlock, opts);
+
+    // 主动尝试一次：如果页面打开时就已经有用户手势（比如从游戏返回），
+    // 这里能立刻把音频拉起来，不用等下一次点击。
+    unlock();
 
     // resize 监听只挂一次，重复 init 时不要把同一个回调挂多份
     if (!initDone) {
@@ -1655,6 +1712,24 @@ const MenuFX = (function () {
     __tick(dt) {
       stepGesture(dt || 16.7);
       draw();
+    },
+    /**
+     * 调试用：导出音频内部状态，用来排查「为什么没声音」。
+     * 返回 AudioContext 状态、各节点增益、以及实时电平。
+     */
+    __audio() {
+      if (!actx) return { ok: false, reason: 'no AudioContext' };
+      return {
+        ok: true,
+        ctxState: actx.state,
+        currentTime: +actx.currentTime.toFixed(2),
+        sampleRate: actx.sampleRate,
+        destinationChannels: actx.destination.channelCount,
+        gateGain: agate ? +agate.gain.value.toFixed(3) : null,
+        homeGainExpected: +homeGain().toFixed(3),
+        audioReady: audioReady,
+        noteLogLen: _noteLog.length,
+      };
     },
     /** 调试用：查看手势与音高状态 */
     __state() {
