@@ -19,6 +19,10 @@ const TOUCH_COLOR = '#ffd54a'; // 黄：内屏触摸
 // 内屏格子底纹仍用青色（和音符区分，避免误以为是音符）
 const TOUCH_GRID_COLOR = '#00d4ff';
 const HOLD_GRAY = '#8a90a0';   // 灰：长按没接住时的颜色
+
+// HOLD_COLOR 的 RGB 三元组，给 HoldFX 这类需要数值色的地方用
+// （'#ffd54a' → [255, 213, 74]）
+const HOLD_COLOR_RGB = [255, 213, 74];
 const ROTATION_OFFSET = -Math.PI / 8; // 判定圈整体旋转（-22.5°）
 
 // ---------------------------------------------------------------------------
@@ -1203,6 +1207,8 @@ function drawFrame() {
   drawParticles();
   // 打击特效画在音符之上，确保命中反馈不会被音符盖住
   if (typeof HitFX !== 'undefined') HitFX.draw();
+  // 长按的持续光波 / 外飞光点，同样盖在音符之上
+  if (typeof HoldFX !== 'undefined') HoldFX.draw();
 
   // 手势：更新 → 悬停特效 → 命中检测
   updateHands();
@@ -2263,16 +2269,33 @@ function drawHoldNote(n, now) {
   circle(head.x, head.y, 34);
   if (drawTailR > 0) circle(tail.x, tail.y, 34);
 
-  // ---- 按住中的脉冲光 ----
-  // 让玩家确认「正在判定中」，也给长条一点生命感
+  // ---- 按住中：持续光波 + 随机外飞光点 ----
+  //
+  // 这是长按区别于 tap 的核心反馈：不是「响一下就没了」，
+  // 而是按住期间一直在发光、一直在往外溅火星。
+  // 交给 HoldFX 是因为它要维护跨帧的粒子池，不能画在这里。
   if (n.holding) {
+    if (typeof HoldFX !== 'undefined') {
+      HoldFX.emit(head.x, head.y, HOLD_COLOR_RGB);
+    }
+
+    // 头部常驻的一圈高亮（不扩散，只是稳稳地亮着）
     const pulse = 0.5 + 0.5 * sin(millis() / 90);
-    const glow = color(HOLD_COLOR);
-    glow.setAlpha(60 + 90 * pulse);
     noFill();
-    stroke(glow);
-    strokeWeight(3);
-    circle(head.x, head.y, 34 + 18 * pulse);
+    const steady = color(HOLD_COLOR);
+    steady.setAlpha(70 + 70 * pulse);
+    stroke(steady);
+    strokeWeight(3.5);
+    circle(head.x, head.y, 40 + 10 * pulse);
+  }
+
+  // ---- 视觉：按住时条身加一道内高光，看起来在「通电」 ----
+  if (n.holding) {
+    const glowCol = color(HOLD_COLOR);
+    glowCol.setAlpha(120);
+    stroke(glowCol);
+    strokeWeight(7);
+    line(tail.x, tail.y, head.x, head.y);
   }
 
   pop();
@@ -4228,6 +4251,7 @@ function startTutorial(fromIndex) {
   missEffects = [];
   emptyEffects = [];
   if (typeof HitFX !== 'undefined') HitFX.clear();
+  if (typeof HoldFX !== 'undefined') HoldFX.clear();
   notes = [];
 
   updateScore();
@@ -4267,6 +4291,7 @@ function startGame() {
   missEffects = [];
   emptyEffects = [];
   if (typeof HitFX !== 'undefined') HitFX.clear();
+  if (typeof HoldFX !== 'undefined') HoldFX.clear();
 
   updateScore();
   updateJudgeHud();   // 内部会连带刷新完成度显示
