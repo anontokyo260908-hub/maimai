@@ -66,7 +66,7 @@ let countInPending = false;         // 开场鼓点进行中，音乐还没开�
 //   'assets/...'   → 本地基名，自动试 png/jpg/jpeg/webp
 // jacketLocal 是兜底：远程图崩了（CDN 抽风 / 被墙 / 断网）就退回本地这张，
 // 保证画面不会开天窗。
-const JACKET_SHENHAI = 'https://res.cloudinary.com/nhy8dtin/image/upload/v1796801413/lfkrxvrjqhxiqsydpl4e.jpg';
+const JACKET_SHENHAI = 'https://res.cloudinary.com/nhy8dtin/image/upload/v1796806916/yc5edfxtmhypyknvnyzn.webp';
 const JACKET_SHENHAI_LOCAL = 'assets/jackets/shenhai';
 
 // 谱面来源（可在设置里换）
