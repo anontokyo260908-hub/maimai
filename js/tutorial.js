@@ -151,6 +151,7 @@ const FIRST_NOTE_BEAT = 3;        // 第 3 拍是第一个重音
   let judgedThisLesson = 0;
 
   let lastBeat = -1;
+  let lastIntroBeat = -1;   // 讲解阶段的节拍计数（和练习阶段分开，避免串拍）
   let resultShown = false;
   let hudButtonsBound = false;
 
@@ -242,6 +243,7 @@ const FIRST_NOTE_BEAT = 3;        // 第 3 拍是第一个重音
     lastCountdownNum = -1;
     resultShown = false;
     lastDemoHitCycle = -1;
+    lastIntroBeat = -1;   // 每课重新开始数拍
     if (typeof HitFX !== 'undefined') HitFX.clear();
 
     // 时间基准交给 game.js：rawTimeMs() 在教程模式下返回 millis() - tutorialStartWall
@@ -356,14 +358,28 @@ const FIRST_NOTE_BEAT = 3;        // 第 3 拍是第一个重音
   function updateIntro(elapsed, lesson) {
     const tipsMs = lesson.tips.length * TIP_MS;
 
+    // 讲解阶段也有节拍鼓点！
+    //
+    // 之前只有讲解的提示音和倒数「咚」，中间是安静的，
+    // 玩家进入练习时节奏感是断的。
+    // 现在讲解阶段就按正常节拍走：每拍一声「嗒」，每 4 拍一声「咚」，
+    // 和练习阶段、正式游玩完全一致 —— 玩家从第一句讲解开始就在跟节奏。
+    if (elapsed < tipsMs + COUNTDOWN_MS) {
+      const introBeat = Math.floor(elapsed / BEAT_MS);
+      if (introBeat !== lastIntroBeat) {
+        lastIntroBeat = introBeat;
+        playDrumBeat(isAccentBeat(introBeat));
+      }
+    }
+
     if (elapsed < tipsMs) {
       // 当前该显示第几条
       const idx = Math.min(lesson.tips.length - 1, Math.floor(elapsed / TIP_MS));
       if (idx !== tipIndex) {
         tipIndex = idx;
         showTip(lesson.tips[idx], idx, lesson.tips.length);
-        // 每条提示出现时给一个轻提示音
-        if (typeof blip === 'function') blip(660, 0.08, 0.18, 'sine');
+        // 每条提示出现时给一个轻提示音（和鼓点区分开，用更高的音）
+        if (typeof blip === 'function') blip(660, 0.08, 0.14, 'sine');
       }
       setCountdown('');
       lastCountdownNum = -1;
@@ -376,7 +392,8 @@ const FIRST_NOTE_BEAT = 3;        // 第 3 拍是第一个重音
     if (num !== lastCountdownNum && num >= 1 && num <= 3) {
       lastCountdownNum = num;
       setCountdown(String(num));
-      playDrumBeat(true);
+      // 数字切换的提示音（叠加在鼓点上，音量压低，不抢节拍）
+      if (typeof blip === 'function') blip(880, 0.06, 0.10, 'sine');
       // 倒数时把最后一条讲解保留在卡片上
       if (tipIndex !== lesson.tips.length - 1) {
         tipIndex = lesson.tips.length - 1;
@@ -432,8 +449,13 @@ const FIRST_NOTE_BEAT = 3;        // 第 3 拍是第一个重音
    *
    * 注意：演示只画，不参与判定，所以不会误判。
    */
-  const DEMO_CYCLE = 2200;      // 一次演示循环时长
-  const DEMO_HIT_AT = 0.65;     // 在循环的哪个比例「命中」
+  // 演示循环必须和节拍对齐，否则演示的「命中瞬间」和鼓点重拍错开，
+  // 两套声音叠在一起就是杂音（之前 2200ms 对不上 500ms 的拍）。
+  //
+  // 现在：2000ms = 4 拍 = 一个完整的「嗒嗒嗒咚」循环，
+  // 命中点放在 3/4 处 = 第 4 拍 = 正好是重拍「咚」。
+  const DEMO_CYCLE = BEAT_MS * 4;   // 2000ms
+  const DEMO_HIT_AT = 0.75;         // 第 4 拍（重拍）命中
 
   function drawDemo() {
     if (!active || resultShown) return;
@@ -537,7 +559,7 @@ const FIRST_NOTE_BEAT = 3;        // 第 3 拍是第一个重音
       if (atHit && !demoHeadHit) {
         demoHeadHit = true;
         if (typeof HitFX !== 'undefined') HitFX.spawn(px, py, 'perfect');
-        if (typeof blip === 'function') blip(1046, 0.10, 0.22, 'sine', { slideTo: 1318 });
+        // 星星演示的相位不保证落在重拍上，所以不放打击音
       }
 
       pop();
@@ -686,17 +708,26 @@ const FIRST_NOTE_BEAT = 3;        // 第 3 拍是第一个重音
       }
 
       // ---- 两个判定点的特效 ----
-      // 首判：头部压线
+      // 首判：头部压线（HEAD_AT 对齐重拍，所以这里放音是准的）
       if (phase >= HEAD_AT && !demoHeadHit) {
         demoHeadHit = true;
         if (typeof HitFX !== 'undefined') HitFX.spawn(head.x, head.y, 'perfect');
-        if (typeof blip === 'function') blip(1046, 0.10, 0.22, 'sine', { slideTo: 1318 });
+        if (typeof blip === 'function') blip(1046, 0.10, 0.26, 'sine', { slideTo: 1318 });
       }
-      // 尾判：尾部压线
+      // 按住期间：每拍一声轻「嗒」，让玩家听到「一直按着」
+      if (holding && phase < TAIL_AT) {
+        const holdBeat = Math.floor((phase - HEAD_AT) * DEMO_CYCLE / BEAT_MS);
+        if (holdBeat !== lastHoldDemoBeat && holdBeat > 0) {
+          lastHoldDemoBeat = holdBeat;
+          if (typeof blip === 'function') blip(880, 0.04, 0.10, 'sine');
+        }
+      }
+      // 尾判：尾部压线（TAIL_AT 也对齐重拍）
       if (phase >= TAIL_AT && !demoTailHit) {
         demoTailHit = true;
+        lastHoldDemoBeat = -1;
         if (typeof HitFX !== 'undefined') HitFX.spawn(tail.x, tail.y, 'perfect');
-        if (typeof blip === 'function') blip(1318, 0.12, 0.24, 'sine', { slideTo: 1760 });
+        if (typeof blip === 'function') blip(1318, 0.12, 0.26, 'sine', { slideTo: 1760 });
       }
 
       pop();
@@ -746,6 +777,7 @@ const FIRST_NOTE_BEAT = 3;        // 第 3 拍是第一个重音
   let lastDemoHitCycle = -1;
   let lastDemoCycle = -1;    // 当前是第几轮演示循环
   let demoHeadHit = false;   // HOLD 演示：首判是否已触发
+  let lastHoldDemoBeat = -1;  // HOLD 演示：按住期间的节拍计数
   let demoTailHit = false;   // HOLD 演示：尾判是否已触发
   const demoHitSlots = new Set();   // 本轮已放过特效的 slot
   let demoHitSlotCycle = -1;
@@ -766,9 +798,9 @@ const FIRST_NOTE_BEAT = 3;        // 第 3 拍是第一个重音
     if (typeof HitFX !== 'undefined') {
       HitFX.spawn(x, y, 'perfect');
     }
-    if (typeof blip === 'function') {
-      blip(1046, 0.10, 0.22, 'sine', { slideTo: 1318 });
-    }
+    // tap / 双压演示不放打击音：相位由 DEMO_HIT_AT 决定，
+    // 即使对齐了重拍，连续两声也会和鼓点重叠，听起来仍然乱。
+    // 统一只留节拍鼓点，命中用视觉特效表示。
   }
 
   // -------------------------------------------------------------------------

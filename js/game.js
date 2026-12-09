@@ -1473,7 +1473,7 @@ function drawTouchZoneGrid(now) {
   }
 
   for (let i = 1; i <= 4; i++) {
-    drawCell('E' + i, touchZonePosition('E', i), 'diamond');
+    drawCell('E' + i, touchZonePosition('E', i), 'square');
   }
 
   pop();
@@ -2594,7 +2594,10 @@ function drawHandIndicators(opts) {
       stateText = '捏合';
       stateColor = color(255, 213, 74);
     } else if (curRatio !== null && curRatio !== undefined) {
-      // 没到捏合，但已经比基线收拢了一些 → 提示「再捏紧点」
+      // 两档，让玩家随时知道「离判定还差多少」：
+      //   closedRatio = 当前比例 / 张开基线
+      //   <0.85 → 捏得浅（还可以再收一点）
+      //   >=0.85 → 张开
       const closedRatio = baseline > 0.15 ? curRatio / baseline : 1;
       if (closedRatio < 0.85) {
         stateText = '捏得浅';
@@ -2608,10 +2611,27 @@ function drawHandIndicators(opts) {
       stateColor = color(0, 212, 255);
     }
 
+    // ---- 模型给出的手势名（MediaPipe 分类结果）----
+    // 除了捏合比，模型本身还会输出 Closed_Fist / Open_Palm / Pointing_Up 等分类。
+    // 之前只采集没用，这里把它作为附加信息显示出来，
+    // 让玩家能确认「模型到底认成了什么手势」。
+    const GESTURE_LABEL = {
+      'Closed_Fist': '握拳',
+      'Open_Palm': '掌心',
+      'Pointing_Up': '指上',
+      'Thumb_Up': '拇指↑',
+      'Thumb_Down': '拇指↓',
+      'Victory': 'V',
+      'ILoveYou': '🤟',
+      'None': '',
+    };
+    const gname = GESTURE_LABEL[hand.gesture] || '';
+
     // 文字底衬
-    const label = (curRatio === null || curRatio === undefined)
+    const baseText = (curRatio === null || curRatio === undefined)
       ? stateText
       : stateText + ' ' + curRatio.toFixed(2);
+    const label = gname && stateText === '张开' ? baseText + ' ' + gname : baseText;
     const tw = Math.max(88, label.length * 11 + 24);
     noStroke();
     fill(10, 12, 22, 180);
@@ -2907,9 +2927,29 @@ function checkSlideSwipes(judgeNow) {
       const hitR = judgeRadius * SLIDE_FINGER_RATIO;
       const endHitR = judgeRadius * SLIDE_END_RATIO;
 
-      // 腕点到起点 / 终点的距离
-      const dStart = dist(w.x, w.y, startPos.x, startPos.y);
-      const dEnd = dist(w.x, w.y, endPos.x, endPos.y);
+      // ---- 判定用点：只认指尖 ----
+      //
+      // 星星是「手指指过去」的动作，所以只认指尖（拇指/食指/中指）。
+      // 腕点不参与 —— 否则手掌随便糊上去也能接，太容易了。
+      const probes = [];
+      for (const idx of [4, 8, 12]) {
+        const tp = hand.points[idx];
+        if (tp && Number.isFinite(tp.x) && Number.isFinite(tp.y)) probes.push(tp);
+      }
+      if (!probes.length) continue;
+      const nearestTo = (px, py) => {
+        let best = w, bd = Infinity;
+        for (const pr of probes) {
+          const dd = dist(pr.x, pr.y, px, py);
+          if (dd < bd) { bd = dd; best = pr; }
+        }
+        return { pt: best, d: bd };
+      };
+
+      const sInfo = nearestTo(startPos.x, startPos.y);
+      const eInfo = nearestTo(endPos.x, endPos.y);
+      const dStart = sInfo.d;
+      const dEnd = eInfo.d;
 
       // ---- ① 未接住：判断能不能接住 ----
       if (!n.grabbed) {
@@ -2931,19 +2971,20 @@ function checkSlideSwipes(judgeNow) {
           n.headJudged = true;
           n.slideGrade = grade;
           playHoldStartSound();
-          if (typeof HitFX !== 'undefined') HitFX.spawn(w.x, w.y, 'great');
+          if (typeof HitFX !== 'undefined') HitFX.spawn(sInfo.pt.x, sInfo.pt.y, 'great');
         }
 
         n.grabbed = true;
         n.grabHandId = hand.id;
-        n.grabX = w.x;
-        n.grabY = w.y;
+        n.grabX = sInfo.pt.x;
+        n.grabY = sInfo.pt.y;
         continue;
       }
 
-      // ---- ② 已接住：星星跟腕点 ----
-      n.grabX = w.x;
-      n.grabY = w.y;
+      // ---- ② 已接住：星星跟最近的判定点（指尖或腕点）----
+      const followInfo = nearestTo(startPos.x, startPos.y);
+      n.grabX = followInfo.pt.x;
+      n.grabY = followInfo.pt.y;
 
       // ---- ③ 到终点 ----
       if (dEnd < endHitR) {
