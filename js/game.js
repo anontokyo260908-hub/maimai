@@ -901,6 +901,10 @@ function drawFrame() {
     if (typeof Background !== 'undefined') {
       Background.setProgress(prog);
       Background.drawBackdrop(width, height);
+      // 每涨 5% 时，在毛玻璃上叠一次「由下往上」的光波特效
+      if (typeof Background.drawWave === 'function') {
+        Background.drawWave(width, height);
+      }
     } else {
       drawFallbackBg();
     }
@@ -3111,12 +3115,15 @@ function checkTouchHits(judgeNow) {
     const maxHitR = Math.min(TOUCH_CORE_R * 3.4, cellSpacing);
     const hitRadius = Math.min(maxHitR, TOUCH_CORE_R * (1.6 + 1.6 * shrinkRatio));
 
-    // 任意一只手盖住触摸点就算（用腕点，和 tap/hold 的判定点一致）
+    // 任意一只手盖住触摸点就算（用腕点）
+    // 也允许吸附：手在内屏外时，按「离得最近的触摸格」来算
     let hitHand = null;
     for (const hand of hands) {
       const w = hand.points[0];
       if (!w || !Number.isFinite(w.x) || !Number.isFinite(w.y)) continue;
       if (dist(w.x, w.y, pos.x, pos.y) <= hitRadius) { hitHand = hand; break; }
+      // 吸附：手在格子附近（但没盖住）也算
+      if (dist(w.x, w.y, pos.x, pos.y) <= hitRadius * SNAP_RADIUS) { hitHand = hand; break; }
     }
 
     if (!hitHand) continue;
@@ -3172,8 +3179,12 @@ function graspStart(hand, judgeNow) {
   const w = hand.points[0];
   if (!w || !Number.isFinite(w.x) || !Number.isFinite(w.y)) return;
 
+  // 手势吸附：手飘到判定点外面时，视作在最近判定点上
+  const snapped = snapToNearestJudgePoint(w);
+  const judgePos = snapped.pos;
+
   // 本帧已经被其它手判掉的音符，这只手不要重复判
-  const target = findJudgeTarget(w, judgeNow, graspReserved);
+  const target = findJudgeTarget(judgePos, judgeNow, graspReserved);
 
   if (!target) {
     // 没有可判定的音符：找最近判定点画个空判波纹
@@ -3184,7 +3195,8 @@ function graspStart(hand, judgeNow) {
       const d = dist(w.x, w.y, pos.x, pos.y);
       if (d < bestDist) { bestDist = d; idx = i; }
     }
-    if (idx !== -1 && bestDist < triggerRadius()) {
+    if (idx !== -1 && bestDist < triggerRadius() * SNAP_RADIUS) {
+      // 空判特效也画在判定点上（和吸附一致）
       const pos = judgePointPosition(idx);
       spawnEmptyEffect(pos.x, pos.y);
     }
@@ -3232,6 +3244,52 @@ function isNearDoubleNote(hand) {
     if (dist(w.x, w.y, jp.x, jp.y) < triggerRadius()) return true;
   }
   return false;
+}
+
+/**
+ * 手势吸附：把手的位置换算成「有效的判定位置」。
+ *
+ * 背景：玩家手势难免飞到判定点外面（手抬太高、判定点太靠边），
+ * 这时严格按距离算就判不到，体验很差。
+ *
+ * 规则：
+ *   1. 手在某个判定点的触发范围内 → 原样返回，不吸附
+ *   2. 手在内屏范围（圆盘内）→ 找最近的判定点，如果在「吸附半径」内就返回该判定点
+ *   3. 手在圆盘外 → 同样找最近的判定点吸附
+ *
+ * 这样屏幕上看到的「判定反馈」永远落在判定点上，
+ * 玩家也不会因为手飘出去就丢音符。
+ *
+ * @param {{x:number,y:number}} pos 原始手势位置
+ * @returns {{pos:{x:number,y:number}, snapped:boolean, angleIndex:number}}
+ */
+const SNAP_RADIUS = 1.85;   // 吸附半径 = 触发半径 × 这个倍数
+
+function snapToNearestJudgePoint(pos) {
+  const tr = triggerRadius();
+
+  // 先看是不是已经足够近，不用吸附
+  let bestIdx = -1;
+  let bestD = Infinity;
+  for (let i = 0; i < 8; i++) {
+    const jp = judgePointPosition(i);
+    const d = dist(pos.x, pos.y, jp.x, jp.y);
+    if (d < bestD) { bestD = d; bestIdx = i; }
+  }
+
+  if (bestIdx === -1) return { pos, snapped: false, angleIndex: -1 };
+
+  // 触发范围内 → 不吸附
+  if (bestD < tr) return { pos, snapped: false, angleIndex: bestIdx };
+
+  // 超出触发范围但在吸附半径内 → 吸附到判定点
+  if (bestD < tr * SNAP_RADIUS) {
+    const jp = judgePointPosition(bestIdx);
+    return { pos: { x: jp.x, y: jp.y }, snapped: true, angleIndex: bestIdx };
+  }
+
+  // 太远，不吸附
+  return { pos, snapped: false, angleIndex: -1 };
 }
 
 function findJudgeTarget(handPos, now, exclude) {

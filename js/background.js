@@ -32,6 +32,23 @@ const Background = (function () {
   const DISC_DARKEN = 0.20;     // 圆盘内屏压暗（轻微，保证音符可读）
   const MIN_BLOCK_PX = 2;       // 块最小边长，防止小窗口下块太小
 
+  // 毛玻璃（背景）的点亮规则：完成度每涨 5% 点亮一条「由下到上的带」。
+  // 圆盘（内屏）仍然是细碎像素逐点点亮，两者分开处理。
+  const BG_STEP = 0.05;              // 每 5% 一步
+  // 满档数：progress 到 1.00（100%）时应该是最后一档，铺满画面。
+  // 所以满档 = 1.00 / 0.05 = 20 档（0~20 共 21 个状态，但 20 是满的）。
+  const BG_STEPS = 20;               // 达到 100% 时铺满
+  const BG_WAVE_MS = 700;            // 一次光波蔓延的时长
+
+  // 毛玻璃的「阶梯揭示」状态
+  // 光波用独立画布（每帧清空重画），不能直接画在 bgCanvas 上 ——
+  // 否则光波痕迹会永久留在底图上（bgCanvas 只在揭示时才更新）。
+  let waveCanvas = null;
+  let bgStepDone = 0;                // 已经揭示到第几档
+  let bgWaveStart = -1;              // 当前光波开始时间（0 = 没有进行中）
+  let bgWaveFromStep = 0;            // 光波从哪一档开始
+  let bgWaveToStep = 0;              // 光波到哪一档结束
+
   /** 设置背景亮度（0.1~1.0），会触发重建 */
   function setDim(v) {
     const nv = Math.max(0.1, Math.min(1.0, v));
@@ -243,9 +260,11 @@ const Background = (function () {
     ctx = bgCanvas.getContext('2d');
     ctx.drawImage(bgGray, 0, 0);
 
-    bgBlocks = makeBlocks(w, h, REVEAL_UNITS);
-    sortBlocks(bgBlocks);
+    // 背景不再用方块网格了（改成 5% 按带揭示），省掉 10100 个方块的内存分配
+    bgBlocks = [];
     bgLastApplied = -1; discLastApplied = -1;
+    bgStepDone = 0;
+    bgWaveStart = -1;
   }
 
   function buildDisc(size) {
@@ -306,17 +325,15 @@ const Background = (function () {
    * 表现为「圆盘永远不点亮」。
    * 所以两个图层各自维护自己的 lastApplied。
    */
+  /**
+   * 进度 → 点亮。
+   *
+   * 两层用不同规则：
+   *   圆盘（内屏）：细碎像素逐点点亮（REVEAL_UNITS=10100 块，每 0.01% 一块）
+   *   毛玻璃（背景）：每涨 5% 点亮一条由下往上的带 + 光波特效
+   */
   function applyReveal() {
-    if (bgCanvas && bgColor && bgBlocks.length && Math.abs(progress - bgLastApplied) >= 0.00005) {
-      bgLastApplied = progress;
-      const ctx = bgCanvas.getContext('2d');
-      while (bgCursor < bgBlocks.length && bgBlocks[bgCursor].threshold <= progress) {
-        const b = bgBlocks[bgCursor++];
-        b.revealed = true;
-        ctx.drawImage(bgColor, b.x, b.y, b.w, b.h, b.x, b.y, b.w, b.h);
-      }
-    }
-
+    // ---- 圆盘：细碎像素（保持不变） ----
     if (discCanvas && discColor && discBlocks.length && Math.abs(progress - discLastApplied) >= 0.00005) {
       discLastApplied = progress;
       const ctx = discCanvas.getContext('2d');
@@ -325,6 +342,94 @@ const Background = (function () {
         b.revealed = true;
         ctx.drawImage(discColor, b.x, b.y, b.w, b.h, b.x, b.y, b.w, b.h);
       }
+    }
+
+    // ---- 毛玻璃：每 5% 从【底部】往上揭示一条横向带 ----
+    //
+    // 之前是 10100 块随机逐点点亮，看起来是噪点；
+    // 现在改成「进度每涨 5%，就把底部往上一段区域整条点亮」，
+    // 视觉上是从下往上推进的彩色区域。
+    if (!bgCanvas || !bgColor || !bgH) return;
+
+    // progress 可能到 1.01（满分 101%），此时应该保持满画面
+    const targetStep = Math.min(BG_STEPS, Math.floor(progress / BG_STEP + 0.0001));
+
+    // 已经画过这一档（或更高）→ 不重复画。
+    // 注意：如果 targetStep 已经等于 BG_STEPS（满档），bgCanvas 里就是满的，
+    // 直接返回是对的，不能清空。
+    if (targetStep <= bgStepDone) return;
+
+    // 起一个光波（视觉特效，画在独立层上）
+    bgWaveFromStep = bgStepDone;
+    bgWaveToStep = targetStep;
+    bgWaveStart = (typeof millis === 'function') ? millis() : Date.now();
+    bgStepDone = targetStep;
+
+    // 揭示高度：已完成的档位占总档数的比例，从底部往上算
+    const revealRatio = Math.min(1, targetStep / BG_STEPS);
+    const revealH = bgH * revealRatio;
+    const topY = bgH - revealH;
+
+    if (revealH <= 0) return;
+
+    // 直接从彩版拷贝「底部 revealH 高」的那一整条到合成层
+    const ctx = bgCanvas.getContext('2d');
+    ctx.drawImage(
+      bgColor,
+      0, topY, bgW, revealH,      // 源：底部区域
+      0, topY, bgW, revealH       // 目标：同一位置
+    );
+  }
+
+  /**
+   * 光波特效：在背景层上叠一层「由下往上蔓延」的亮带。
+   *
+   * 由 game.js 每帧调用（传当前 millis()）。没有进行中的波就什么都不画。
+   * 这不是 p5 的函数，用原生 canvas 画，避免依赖 p5 上下文。
+   */
+  function drawWave(w, h) {
+    // 没有进行中的光波 → 什么都不画
+    if (bgWaveStart < 0) return;
+    if (!waveCanvas || waveCanvas.width !== w || waveCanvas.height !== h) {
+      waveCanvas = makeCanvas(w, h);
+    }
+
+    const nowMs = (typeof millis === 'function') ? millis() : Date.now();
+    const tt = (nowMs - bgWaveStart) / BG_WAVE_MS;
+    if (tt >= 1) { bgWaveStart = -1; return; }
+
+    const ctx = waveCanvas.getContext('2d');
+    // 每帧清空，避免累积
+    ctx.clearRect(0, 0, w, h);
+
+    // 波的前沿：从底部 100% 走到顶部 0%
+    const frontY = h * (1 - tt);
+    const bandH = h * 0.22;
+
+    // 亮度调低：整体透明度砍到原来的 40%
+    const a = 0.20 * (1 - tt * 0.5);
+    const grad = ctx.createLinearGradient(0, frontY - bandH, 0, frontY + bandH * 0.2);
+    grad.addColorStop(0, 'rgba(120, 220, 255, 0)');
+    grad.addColorStop(0.55, `rgba(150, 235, 255, ${a})`);
+    grad.addColorStop(0.8, `rgba(255, 255, 255, ${a * 0.7})`);
+    grad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, frontY - bandH, w, bandH * 1.6);
+
+    // 前沿亮线
+    const lineGrad = ctx.createLinearGradient(0, frontY - 4, 0, frontY + 4);
+    lineGrad.addColorStop(0, 'rgba(200, 245, 255, 0)');
+    lineGrad.addColorStop(0.5, `rgba(235, 250, 255, ${0.35 * (1 - tt)})`);
+    lineGrad.addColorStop(1, 'rgba(200, 245, 255, 0)');
+    ctx.fillStyle = lineGrad;
+    ctx.fillRect(0, frontY - 4, w, 8);
+
+    // ---- 把这一层叠到屏幕（p5 画布）上 ----
+    // 由 drawBackdrop 调用后立即绘制，保证在背景之上、音符之下
+    if (typeof drawingContext !== 'undefined') {
+      drawingContext.drawImage(waveCanvas, 0, 0, w, h);
     }
   }
 
@@ -382,17 +487,17 @@ const Background = (function () {
   }
 
   return {
-    load, setProgress, setDim, drawBackdrop, drawDiscArt,
+    load, setProgress, setDim, drawBackdrop, drawDiscArt, drawWave,
     ready, hasArt, getProgress, invalidate,
     /** 调试用：查看当前点亮状态（不参与游戏逻辑） */
     stats() {
       return {
         progress: progress,
-        bgTotal: bgBlocks.length,
-        bgRevealed: bgCursor,
+        bgTotal: BG_STEPS,
+        bgRevealed: bgStepDone,
         discTotal: discBlocks.length,
         discRevealed: discCursor,
-        bgBlockSize: bgBlocks.length ? +bgBlocks[0].w.toFixed(1) : 0,
+        bgStepPct: +(bgStepDone * BG_STEP * 100).toFixed(0),
         discBlockSize: discBlocks.length ? +discBlocks[0].w.toFixed(1) : 0,
       };
     },

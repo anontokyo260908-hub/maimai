@@ -865,6 +865,21 @@ const FIRST_NOTE_BEAT = 3;        // 第 3 拍是第一个重音
     if (hudButtonsBound) return;
     hudButtonsBound = true;
 
+    // 暂停 / 继续：和正式游玩一样的暂停弹窗
+    const pauseBtn = el('tut-hud-pause');
+    if (pauseBtn) {
+      pauseBtn.addEventListener('click', () => {
+        if (!active) return;
+        // 结果卡片显示时不该暂停（已经在暂停状态）
+        if (resultShown) return;
+        if (!paused) {
+          pausedRawTime = chartTimeMs();
+          paused = true;
+          if (typeof show === 'function') show('pause');
+        }
+      });
+    }
+
     const skipBtn = el('tut-hud-skip');
     if (skipBtn) {
       skipBtn.addEventListener('click', () => {
@@ -906,15 +921,20 @@ const FIRST_NOTE_BEAT = 3;        // 第 3 拍是第一个重音
 
     const isLast = lessonIndex + 1 >= LESSONS.length;
 
+    // 通过 / 不通过都给「重来本课」按钮，保持两边选项一致。
+    // 通过时多一个「下一课」，不通过时多一个「跳过本课」。
     card.innerHTML = pass
       ? `<h3 class="tut-ok">✓ 通过</h3>
          <p>${lesson.title} 完成！</p>
-         <button id="tut-next" class="tut-btn-primary">${isLast ? '完成教程' : '下一课 →'}</button>`
+         <div class="tut-btn-row">
+           <button id="tut-next" class="tut-btn-primary">${isLast ? '完成教程' : '下一课 →'}</button>
+           <button id="tut-retry" class="tut-btn-ghost">重来本课</button>
+         </div>`
       : `<h3 class="tut-fail">再试一次</h3>
          <p>你完成了 ${hitsThisLesson} / ${lesson.passNeed}。<br>
             再看一遍要点，动作干脆一点更容易判到。</p>
          <div class="tut-btn-row">
-           <button id="tut-retry" class="tut-btn-primary">重试本课</button>
+           <button id="tut-retry" class="tut-btn-primary">重来本课</button>
            <button id="tut-skip" class="tut-btn-ghost">跳过本课 →</button>
          </div>`;
 
