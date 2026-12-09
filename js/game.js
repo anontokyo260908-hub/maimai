@@ -68,16 +68,37 @@ const CHART_SOURCES = [
     url: 'assets/charts/10315_深海少女DX/maidata.txt', level: 3,
     name: '深海少女 DX · lv6.5',
     jacket: 'assets/jackets/shenhai',
+    lv: '6.5', diff: 'advanced', diffLabel: '高级',
   },
   {
     url: 'assets/charts/10315_深海少女DX/maidata.txt', level: 4,
     name: '深海少女 DX · lv9.5',
     jacket: 'assets/jackets/shenhai',
+    lv: '9.5', diff: 'expert', diffLabel: '专家',
   },
   {
     url: 'assets/charts/10106_BADENDNIGHT_DX/maidata.txt', level: 3,
     name: 'BAD∞END∞NIGHT · lv7.8',
     jacket: 'assets/jackets/badend',
+    lv: '7.8', diff: 'advanced', diffLabel: '高级',
+  },
+];
+
+// 选曲页里的一首歌。一首歌可以挂多张谱面（= 多个难度）。
+// charts 里存的是 CHART_SOURCES 的下标 —— 引擎仍然只认那个下标，
+// 这样加曲目不用动 loadChart / settings 那一套。
+const SONGS = [
+  {
+    title: '深海少女',
+    artist: 'ゆうゆ',
+    jacket: 'assets/jackets/shenhai',
+    charts: [0, 1],
+  },
+  {
+    title: 'BAD∞END∞NIGHT',
+    artist: 'ひとしずくP・やま△',
+    jacket: 'assets/jackets/badend',
+    charts: [2],
   },
 ];
 const SETTINGS_DEFAULT_CHART = 0;   // 默认用第一个
@@ -291,8 +312,44 @@ function loadSettings() {
     if (typeof saved.sfxVolume === 'number') settings.sfxVolume = constrain(saved.sfxVolume, 0, 1);
   } catch (e) {
     console.warn('[设置] 读取失败，使用默认值', e);
+  }  chartOffsetMs = settings.chartOffsetMs;
+  loadBestScores();
+}
+
+// ---------------------------------------------------------------------------
+// 最高分（按谱面记录，存 localStorage）
+// ---------------------------------------------------------------------------
+const BEST_KEY = 'maimai-best-score';
+let bestScores = {};
+
+function loadBestScores() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(BEST_KEY) || '{}');
+    bestScores = raw && typeof raw === 'object' ? raw : {};
+  } catch (e) {
+    bestScores = {};
   }
-  chartOffsetMs = settings.chartOffsetMs;
+}
+
+/** 某张谱面的历史最高分，没有则返回 null */
+function bestOf(chartIndex) {
+  const b = bestScores[String(chartIndex)];
+  return b && typeof b.score === 'number' && b.score > 0 ? b : null;
+}
+
+/** 结算时刷新最高分，返回这次是否破纪录 */
+function recordBest(chartIndex, sc, ach) {
+  if (!(sc > 0)) return false;
+  const key = String(chartIndex);
+  const prev = bestScores[key];
+  if (prev && prev.score >= sc) return false;
+  bestScores[key] = { score: Math.round(sc), ach: Math.round(ach * 100) / 100 };
+  try {
+    localStorage.setItem(BEST_KEY, JSON.stringify(bestScores));
+  } catch (e) {
+    console.warn('[最高分] 保存失败', e);
+  }
+  return true;
 }
 
 function saveSettings() {
@@ -447,10 +504,6 @@ function triggerRadius() {
   return judgeRadius * TRIGGER_RATIO;
 }
 
-let fistState = {};          // handId → 当前是否捏合
-let holdTracker = {};        // handId → 正在长按的音符
-let fistFrames = {};         // handId → { fist, count }
-let pinchSmooth = {};        // handId → 平滑后的捏合比
 let handOpenBaseline = {};   // handId → 这只手「张开时」的捏合比基线
 
 // ---------------------------------------------------------------------------
@@ -1939,45 +1992,14 @@ function drawHoldNote(n, now) {
  * @param {number} travel 该音符飞行时长（ms）
  * @param {number} flyInRatio 前多少比例的时间用于飞入
  */
+/**
+ * 星星的绘制位置。
+ *
+ * 不再做「从屏幕外飞入」——原版 maimai 的星星是在起点出现的，
+ * 用「判定圈收缩」来表示「什么时候该接」，比飞入更准确也更清楚。
+ */
 function notePositionForDraw(n, now, travel, flyInRatio) {
-  const rawP = noteProgress(n, now);   // 0 = 出现, 1 = 到终点
-
-  // ---- 时间重映射 ----
-  //
-  // noteProgress 的 0 点 = 出现时刻 = 已在起点。
-  // 所以把整段 [0, 1] 重新分配：
-  //   [0, 0.35]  → 飞入（屏幕外 → 起点）
-  //   [0.35, 1]  → 滑动（起点 → 终点）
-  //
-  // 这样飞入结束时星星刚好在起点，接着滑，衔接处不跳。
-  const FLY_PORTION = 0.35;
-
-  const from = n.fromAngle ?? n.angle;
-  const startPos = polarPosition(from, judgeRadius);
-
-  if (rawP >= FLY_PORTION) {
-    // 滑动阶段：把 rawP 从 [0.35, 1] 重映射到 [0, 1]
-    const slideP = (rawP - FLY_PORTION) / (1 - FLY_PORTION);
-    return notePositionAt(n, startPos, slideP);
-  }
-
-  // 飞入阶段
-  const flyP = constrain(rawP / FLY_PORTION, 0, 1);
-
-  const dx = startPos.x - centerX;
-  const dy = startPos.y - centerY;
-  const len = Math.max(1, Math.hypot(dx, dy));
-  const outR = Math.max(width, height) * 0.78;
-  const fromX = centerX + (dx / len) * outR;
-  const fromY = centerY + (dy / len) * outR;
-
-  const e2 = 1 - Math.pow(1 - flyP, 2.2);
-
-  return {
-    x: fromX + (startPos.x - fromX) * e2,
-    y: fromY + (startPos.y - fromY) * e2,
-    ang: Math.atan2(dy, dx),
-  };
+  return notePosition(n, now);
 }
 
 /**
@@ -2046,28 +2068,39 @@ function drawSlideNote(n, now) {
 
   push();
 
-  // ---------- 起点圆环（首判点）----------
+  // ---------- 起点：黄色判定圈收缩 ----------
+  //
+  // 星星一出现，起点就画一个【大黄色圈】，随时间收缩。
+  // 收缩到和星星本体一样大的那一刻 = 该接的时机（= hitTime）。
+  //
+  // 这和音乐、谱面是对齐的：
+  //   p = 0 → 圈最大（星星刚出现）
+  //   p = 1 → 圈收到最小（正好 hitTime）
   if (!n.headJudged) {
-    // 还没接住：亮青色呼吸，告诉玩家「从这里接」
-    const pulse = 0.5 + 0.5 * sin(millis() / 160);
-    noFill();
-    stroke(color(0, 212, 255, 180 + 70 * pulse));
-    strokeWeight(3);
-    circle(startPos.x, startPos.y, 40 + 8 * pulse);
+    // 收缩：从 3.2 倍星星大小收到 1.0 倍
+    const shrinkP = constrain(p, 0, 1);
+    const ringDia = lerp(96, 46, shrinkP);
 
-    // 越接近 hitTime 越亮，形成「快了」的紧迫感
-    if (p > 0.75) {
-      const urg = constrain((p - 0.75) / 0.25, 0, 1);
-      stroke(color(255, 255, 255, 200 * urg));
+    // 越接近判定越亮、越粗
+    const closeness = constrain(shrinkP, 0, 1);
+    noFill();
+    stroke(color(255, 213, 74, 140 + 115 * closeness));
+    strokeWeight(2.5 + 2.5 * closeness);
+    circle(startPos.x, startPos.y, ringDia);
+
+    // 收缩到临界时再加一圈白闪，强调「就是现在」
+    if (p > 0.82) {
+      const urg = constrain((p - 0.82) / 0.18, 0, 1);
+      stroke(color(255, 255, 255, 190 * urg));
       strokeWeight(2);
-      circle(startPos.x, startPos.y, 54 + 20 * urg);
+      circle(startPos.x, startPos.y, ringDia + 10 + 8 * urg);
     }
   } else {
-    // 已接住：暗掉，表示这段完成了
+    // 已接住：留一圈很淡的痕迹，表示这段完成
     noFill();
-    stroke(color(0, 212, 255, 70));
-    strokeWeight(2);
-    circle(startPos.x, startPos.y, 40);
+    stroke(color(255, 213, 74, 55));
+    strokeWeight(1.5);
+    circle(startPos.x, startPos.y, 46);
   }
 
   // ---------- 终点圆环（尾判点）----------
@@ -3668,6 +3701,10 @@ function endGame() {
   const judged = judgeCounts.perfect + judgeCounts.great + judgeCounts.good + judgeCounts.miss;
   const total = chartNotes.length;
   const ach = achievement() * 100;
+
+  // 记录最高分（按谱面存，选曲页会显示）
+  recordBest(chartCache ? chartCache.index : settings.chartIndex, score, ach);
+
   const body = document.getElementById('result-body');
   if (body) {
     // 达成率评级（参考 maimai 的习惯，S 以上给个颜色暗示）
@@ -3950,10 +3987,18 @@ function startGame() {
   if (!recognizer && !recognizerLoading) loadGestureRecognizer();
 
   // 手势状态重置
+  //
+  // 关键：重开时必须把【所有】手势状态清干净，否则会「无法判定」：
+  //   若上次结算时某只手仍 fistState=true（捏合中），
+  //   重开后 checkHandHits 里 wasFist 仍为 true，
+  //   「isFist && !wasFist」永不成立 → graspStart 永不触发 → 判不了。
   fistState = {};
   holdTracker = {};
   fistFrames = {};
   pinchSmooth = {};
+  handOpenBaseline = {};   // 张开基线（之前漏了）
+  handTrack = {};          // 挥动采样
+  graspReserved = null;    // 本帧已判音符集合
 
   // 音效在这里懒加载：用户点击属于合法手势，AudioContext 才能正常创建
   ensureSounds();
@@ -4241,43 +4286,113 @@ function bindSettingsUI() {
   if (alignBtn) alignBtn.addEventListener('click', runAutoAlign);
 }
 
-/** 把当前谱面选择同步到下拉框 */
 // ---------------------------------------------------------------------------
 // 选曲页
 // ---------------------------------------------------------------------------
+// 布局：左边曲目列表，右边曲绘 / 曲名 / 歌手 / 最高分 / 难度。
+// 「难度」= 同一首歌的多张谱面（比如深海少女的 lv6.5 和 lv9.5）。
 // 谱面选择从「设置」挪到这里：先选曲、再开始，符合音游习惯。
-// 设置面板只保留手感/画面/音量这类与曲目无关的项。
 
-let selectedSongIndex = 0;
+let selectedSongIndex = 0;    // 当前选中的曲目（SONGS 下标）
+let selectedChartIndex = 0;   // 当前选中的谱面（CHART_SOURCES 下标）
+let jacketToken = 0;          // 曲绘异步加载，用它防止切歌时串台
+const jacketCache = {};       // 曲绘基名 -> 真实文件路径（null = 这首歌没有图）
 
 /** 打开选曲页 */
 function openSongSelect() {
-  selectedSongIndex = settings.chartIndex;
+  // 从设置里的 chartIndex 反推：是哪首歌、哪张谱面
+  selectedChartIndex = settings.chartIndex;
+  selectedSongIndex = 0;
+  let found = false;
+  for (let i = 0; i < SONGS.length; i++) {
+    if (SONGS[i].charts.indexOf(selectedChartIndex) >= 0) {
+      selectedSongIndex = i;
+      found = true;
+      break;
+    }
+  }
+  if (!found) selectedChartIndex = SONGS[0].charts[0];
+
   hide('menu');
   show('songselect');
   renderSongList();
 }
 
-/** 渲染曲目列表 */
+/** 试一张图能不能加载（成功返回路径，失败返回 null） */
+function probeJacketFile(src) {
+  return new Promise((resolve) => {
+    const el = new Image();
+    el.onload = () => resolve(el.naturalWidth > 0 ? src : null);
+    el.onerror = () => resolve(null);
+    el.src = src;
+  });
+}
+
+/**
+ * 找出曲绘的真实文件。
+ * 曲绘可能存成 png / jpg / jpeg / webp 任意一种，代码里只写基名，
+ * 这里挨个试一遍（和 background.js 的做法一致）。
+ */
+async function resolveJacketSrc(base) {
+  if (!base) return null;
+  if (Object.prototype.hasOwnProperty.call(jacketCache, base)) return jacketCache[base];
+  const stem = base.replace(/\.(png|jpe?g|webp|gif|bmp)$/i, '');
+  let found = null;
+  const exts = ['.png', '.jpg', '.jpeg', '.webp'];
+  for (let i = 0; i < exts.length; i++) {
+    found = await probeJacketFile(stem + exts[i]);
+    if (found) break;
+  }
+  jacketCache[base] = found;
+  return found;
+}
+
+/** 把曲绘贴到右侧（没有图就显示占位符） */
+async function setSongJacket(base) {
+  const token = ++jacketToken;
+  const src = await resolveJacketSrc(base);
+  if (token !== jacketToken) return;   // 加载期间又切歌了
+
+  const img = document.getElementById('song-jacket');
+  const fallback = document.getElementById('song-jacket-fallback');
+  if (!img || !fallback) return;
+
+  if (src) {
+    img.src = src;
+    img.hidden = false;
+    fallback.hidden = true;
+  } else {
+    img.removeAttribute('src');
+    img.hidden = true;
+    fallback.hidden = false;
+  }
+}
+
+/** 渲染左侧曲目列表 */
 function renderSongList() {
   const list = document.getElementById('song-list');
   if (!list) return;
 
-  list.innerHTML = CHART_SOURCES.map((s, i) => {
+  list.innerHTML = SONGS.map((s, i) => {
     const active = i === selectedSongIndex ? ' active' : '';
-    const parts = s.name.split(' · ');
-    const title = parts[0] || s.name;
-    const level = parts[1] || '';
+    const lv = s.charts.map((ci) => CHART_SOURCES[ci].lv).join(' / ');
+    const no = (i + 1) < 10 ? '0' + (i + 1) : String(i + 1);
     return '<button class="song-item' + active + '" data-index="' + i + '">' +
-      '<span class="song-item-title">' + title + '</span>' +
-      '<span class="song-item-level">' + level + '</span>' +
+      '<span class="song-item-idx">' + no + '</span>' +
+      '<span class="song-item-text">' +
+        '<span class="song-item-title">' + s.title + '</span>' +
+        '<span class="song-item-sub">' + s.artist + '</span>' +
+      '</span>' +
+      '<span class="song-item-lv">Lv. ' + lv + '</span>' +
     '</button>';
   }).join('');
 
-  // 点击选中
   list.querySelectorAll('.song-item').forEach((btn) => {
     btn.addEventListener('click', () => {
-      selectedSongIndex = Number(btn.dataset.index);
+      const i = Number(btn.dataset.index);
+      if (i === selectedSongIndex) return;
+      selectedSongIndex = i;
+      selectedChartIndex = SONGS[i].charts[0];   // 换歌默认选第一个难度
       renderSongList();
     });
   });
@@ -4285,17 +4400,54 @@ function renderSongList() {
   updateSongDetail();
 }
 
-/** 更新右侧曲目信息 */
+/** 更新右侧：曲绘 / 曲名 / 歌手 / 难度 / 最高分 */
 function updateSongDetail() {
-  const s = CHART_SOURCES[selectedSongIndex] || CHART_SOURCES[0];
-  const parts = s.name.split(' · ');
+  const song = SONGS[selectedSongIndex] || SONGS[0];
+
   const titleEl = document.getElementById('song-title');
-  const metaEl = document.getElementById('song-meta');
-  if (titleEl) titleEl.textContent = parts[0] || s.name;
-  if (metaEl) {
-    const notes = (chartCache && chartCache.index === selectedSongIndex)
-      ? chartCache.notes.length : '—';
-    metaEl.textContent = (parts[1] || '') + '　·　' + notes + ' 个音符';
+  const artistEl = document.getElementById('song-artist');
+  if (titleEl) titleEl.textContent = song.title;
+  if (artistEl) artistEl.textContent = song.artist;
+
+  setSongJacket(song.jacket);
+
+  // 难度按钮：一首歌有几张谱面就几个
+  const diffBox = document.getElementById('song-diffs');
+  if (diffBox) {
+    diffBox.innerHTML = song.charts.map((ci) => {
+      const c = CHART_SOURCES[ci];
+      const active = ci === selectedChartIndex ? ' active' : '';
+      return '<button class="song-diff' + active + '" data-chart="' + ci +
+        '" data-diff="' + c.diff + '">' +
+        '<span class="song-diff-name">' + c.diffLabel + '</span>' +
+        '<span class="song-diff-lv">' + c.lv + '</span>' +
+      '</button>';
+    }).join('');
+
+    diffBox.querySelectorAll('.song-diff').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const ci = Number(btn.dataset.chart);
+        if (ci === selectedChartIndex) return;
+        selectedChartIndex = ci;
+        updateSongDetail();
+      });
+    });
+  }
+
+  updateBestScore();
+}
+
+/** 刷新最高分显示 */
+function updateBestScore() {
+  const el = document.getElementById('song-best-value');
+  if (!el) return;
+  const best = bestOf(selectedChartIndex);
+  if (best) {
+    el.textContent = String(best.score);
+    el.classList.remove('none');
+  } else {
+    el.textContent = '—';
+    el.classList.add('none');
   }
 }
 
@@ -4303,9 +4455,9 @@ function updateSongDetail() {
 async function confirmSongSelect() {
   hide('songselect');
 
-  // 换曲目需要重新载入谱面
-  if (selectedSongIndex !== settings.chartIndex) {
-    settings.chartIndex = selectedSongIndex;
+  // 换谱面需要重新载入
+  if (selectedChartIndex !== settings.chartIndex) {
+    settings.chartIndex = selectedChartIndex;
     saveSettings();
     showToast('正在载入曲目…');
     await loadChart(settings.chartIndex);
@@ -4314,7 +4466,6 @@ async function confirmSongSelect() {
 
   requestStart(false);
 }
-
 /** 兼容旧调用：保留原函数名，改为渲染选曲列表 */
 function syncChartSelect() {
   renderSongList();

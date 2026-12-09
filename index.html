@@ -44,16 +44,35 @@
 
   <!-- 选曲（开始游戏前） -->
   <section id="songselect" hidden>
-    <button id="btn-songselect-back">返回</button>
     <div class="songselect-body">
+      <button id="btn-songselect-back">返回</button>
       <h2>选择曲目</h2>
-      <div id="song-list" class="song-list"></div>
-      <div class="song-detail">
-        <div class="song-detail-info">
+
+      <div class="song-main">
+
+        <!-- 左：曲目列表 -->
+        <div id="song-list" class="song-list"></div>
+
+        <!-- 右：曲绘 / 曲名 / 歌手 / 最高分 / 难度 -->
+        <div class="song-detail">
+          <div class="song-jacket-wrap">
+            <img id="song-jacket" class="song-jacket" alt="曲绘" hidden>
+            <div id="song-jacket-fallback" class="song-jacket-fallback">♪</div>
+          </div>
+
           <h3 id="song-title">—</h3>
-          <p id="song-meta"></p>
+          <p id="song-artist" class="song-artist"></p>
+
+          <div id="song-diffs" class="song-diff-row"></div>
+
+          <div class="song-best">
+            <span class="song-best-label">最高分</span>
+            <span id="song-best-value" class="song-best-value none">—</span>
+          </div>
+
+          <button id="btn-song-start" class="song-start-btn">开始游戏</button>
         </div>
-        <button id="btn-song-start" class="song-start-btn">开始游戏</button>
+
       </div>
     </div>
   </section>

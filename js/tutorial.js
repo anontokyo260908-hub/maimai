@@ -61,7 +61,7 @@ const Tutorial = (function () {
       id: 'tap',
       title: '第一课 · 单点 TAP',
       tips: [
-        '欢迎来到 maimai 手势音乐游戏！',
+        '欢迎来到 <b>maimai 手势音乐游戏</b>！',
         '跟着接下来的教程，进入 maimai 的世界吧',
         '音符会从屏幕<b>中心</b>，朝<b>判定点</b>飞过来',
         '当它正好压在判定点上的那一刻，手掌<b>捏合</b>',
