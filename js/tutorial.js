@@ -79,11 +79,12 @@ const FIRST_NOTE_BEAT = 3;        // 第 3 拍是第一个重音
         '头部压到判定圈时捏合，然后<b>不要松手</b>',
         '一直捏到尾巴也走过去，才算完成',
       ],
-      passNeed: 3,
+      passNeed: 4,
       pattern: [
         { beat: FIRST_NOTE_BEAT + 0,  type: 'hold', angle: BTN_RIGHT, beats: 1 },
         { beat: FIRST_NOTE_BEAT + 4,  type: 'hold', angle: BTN_LEFT, beats: 1 },
         { beat: FIRST_NOTE_BEAT + 8,  type: 'hold', angle: BTN_RIGHT, beats: 1.5 },
+        { beat: FIRST_NOTE_BEAT + 12, type: 'hold', angle: BTN_LEFT, beats: 1 },
       ],
     },
     {
@@ -110,11 +111,12 @@ const FIRST_NOTE_BEAT = 3;        // 第 3 拍是第一个重音
         '<b>顺着箭头挥动手臂</b>划过它就行',
         '滑动不需要捏合，动作干脆一点更容易判到',
       ],
-      passNeed: 3,
+      passNeed: 4,
       pattern: [
         { beat: FIRST_NOTE_BEAT + 0,  type: 'slide', from: BTN_RIGHT, to: BTN_LEFT },
         { beat: FIRST_NOTE_BEAT + 4,  type: 'slide', from: BTN_LEFT, to: BTN_RIGHT },
         { beat: FIRST_NOTE_BEAT + 8,  type: 'slide', from: BTN_RIGHT, to: BTN_LEFT },
+        { beat: FIRST_NOTE_BEAT + 12, type: 'slide', from: BTN_LEFT, to: BTN_RIGHT },
       ],
     },
     {
@@ -125,11 +127,12 @@ const FIRST_NOTE_BEAT = 3;        // 第 3 拍是第一个重音
         '用<b>手掌盖住</b>它，不需要捏合',
         '青色代表内屏，和外面红色的外圈音符区分开',
       ],
-      passNeed: 3,
+      passNeed: 4,
       pattern: [
         { beat: FIRST_NOTE_BEAT + 0,  type: 'touch', zone: 'B', zi: 3, angle: BTN_RIGHT },
         { beat: FIRST_NOTE_BEAT + 4,  type: 'touch', zone: 'C', zi: 1, angle: BTN_LEFT },
         { beat: FIRST_NOTE_BEAT + 8,  type: 'touch', zone: 'B', zi: 7, angle: BTN_RIGHT },
+        { beat: FIRST_NOTE_BEAT + 12, type: 'touch', zone: 'E', zi: 1, angle: BTN_LEFT },
       ],
     },
   ];
