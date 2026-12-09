@@ -430,6 +430,7 @@ const PINCH_RATIO = 0.4;     // 小于此值算「捏合」
 const RELEASE_RATIO = 0.8;   // 大于此值才算「完全张开」（长按松手）
 const PINCH_SMOOTH = 0.45;   // 捏合比 EMA 平滑系数（0=不平滑，1=完全不更新）
 const FIST_DEBOUNCE = 3;     // 连续多少帧认定手势切换
+const PINCH_RATIO_DOUBLE = 0.62;  // 双压时放宽的捏合阈值（第二只手常捏不满）
 
 /** 触发半径（像素）。用函数而不是常量，保证跟随判定圈缩放。 */
 function triggerRadius() {
@@ -2724,6 +2725,9 @@ function isPinching(hand) {
 function checkHandHits(now) {
   const activeIds = new Set();
 
+  // 每帧重置「已判音符」，保证双压时两只手各拿一个
+  graspReserved = new Set();
+
   for (const hand of hands) {
     activeIds.add(hand.id);
 
@@ -2741,11 +2745,21 @@ function checkHandHits(now) {
     pinchSmooth[hand.id] = smoothed;
 
     const isFist = smoothed < PINCH_RATIO;
+    // 双压宽容模式：如果这只手正压在某个「双压」音符的判定点上，
+    // 捏合阈值放宽到 0.62。
+    //
+    // 为什么需要：
+    //   双压要两只手同时捏。实测第二只手经常只捏到 0.55~0.60
+    //   （受手部姿态、MediaPipe 关键点抖动影响），
+    //   按 0.4 的常规阈值会一直判不出来 → 那一侧白给 MISS。
+    const nearDouble = isNearDoubleNote(hand);
+    const looseFist = nearDouble && smoothed < PINCH_RATIO_DOUBLE;
+    const fistNow = isFist || looseFist;
 
     // 防抖
     let f = fistFrames[hand.id];
-    if (!f || f.fist !== isFist) {
-      f = { fist: isFist, count: 1 };
+    if (!f || f.fist !== fistNow) {
+      f = { fist: fistNow, count: 1 };
     } else {
       f.count = Math.min(f.count + 1, FIST_DEBOUNCE);
     }
@@ -2753,10 +2767,10 @@ function checkHandHits(now) {
 
     if (f.count >= FIST_DEBOUNCE) {
       const wasFist = !!fistState[hand.id];
-      if (isFist && !wasFist) {
+      if (fistNow && !wasFist) {
         graspStart(hand, now);
       }
-      fistState[hand.id] = isFist;
+      fistState[hand.id] = fistNow;
     }
 
     // 长按中：接近完全张开才算松开
@@ -3055,26 +3069,20 @@ function reassignHolds() {
  * 所以这里用 judgeToChart() 换算，避免特效画在错误位置。
  */
 function graspStart(hand, judgeNow) {
-  // tap / hold 用【腕点】判定。
-  //
-  // 之前一度改成指尖，结果极差：屏幕上手部标识的大圆圈画在腕点，
-  // 玩家自然瞄着那个圈去捏，但系统实际看的是几十像素外的指尖，
-  // 于是经常判到隔壁的判定点上去。
-  //
-  // 结论：捏合类音符一律用腕点 —— 玩家看到的最大那个圈，就是判定点。
-  // （星星是「手指指过去」，那条路线才用指尖，见 checkSlideSwipes。）
+  // tap / hold 用腕点判定（玩家瞄的就是那个大圆圈）
   const w = hand.points[0];
   if (!w || !Number.isFinite(w.x) || !Number.isFinite(w.y)) return;
-  const target = findJudgeTarget(w, judgeNow);
+
+  // 本帧已经被其它手判掉的音符，这只手不要重复判
+  const target = findJudgeTarget(w, judgeNow, graspReserved);
 
   if (!target) {
     // 没有可判定的音符：找最近判定点画个空判波纹
     let idx = -1;
     let bestDist = Infinity;
-    const probe = w;
     for (let i = 0; i < 8; i++) {
       const pos = judgePointPosition(i);
-      const d = dist(probe.x, probe.y, pos.x, pos.y);
+      const d = dist(w.x, w.y, pos.x, pos.y);
       if (d < bestDist) { bestDist = d; idx = i; }
     }
     if (idx !== -1 && bestDist < triggerRadius()) {
@@ -3084,12 +3092,18 @@ function graspStart(hand, judgeNow) {
     return;
   }
 
+  // 记下「这个音符被这一帧的某只手拿走了」
+  if (graspReserved) graspReserved.add(target.note);
+
   if (target.note.type === 'hold') {
     startHold(target.note, target.grade, hand.id);
   } else {
     applyJudge(target.note, target.grade, chartTimeMs());
   }
 }
+
+// 本帧已被判定的音符集合（每帧开头清空）
+let graspReserved = null;
 
 /**
  * 找离手最近、且处于判定窗口内、且未被判定的 tap / hold 音符。
@@ -3098,35 +3112,44 @@ function graspStart(hand, judgeNow) {
  * 三者互不抢占，避免「想点红色音符结果把星星判掉」。
  * 返回 { note, grade } 或 null。
  */
-function findJudgeTarget(handPos, now) {
+/**
+ * 判断这只手是不是正压在某个「双压」音符的判定点上。
+ *
+ * 双压要两只手同时捏，但第二只手经常捏不到位（0.55~0.60），
+ * 按常规 0.4 阈值会判不出来。所以压在双压音符上时放宽阈值。
+ */
+function isNearDoubleNote(hand) {
+  const w = hand.points[0];
+  if (!w || !Number.isFinite(w.x) || !Number.isFinite(w.y)) return false;
+  if (!Array.isArray(notes)) return false;
+
+  const now = judgeTimeMs();
+  for (const n of notes) {
+    if (n.judged || n.holding) continue;
+    if (!n.isDouble) continue;
+    if (n.type !== 'tap' && n.type !== 'hold') continue;
+    if (abs(now - n.hitTime) > HIT_WINDOW) continue;
+    const jp = judgePointPosition(n.targetAngle);
+    if (dist(w.x, w.y, jp.x, jp.y) < triggerRadius()) return true;
+  }
+  return false;
+}
+
+function findJudgeTarget(handPos, now, exclude) {
   let best = null;
   let bestDist = Infinity;
+  const skip = exclude || null;
 
   for (const n of notes) {
     if (n.judged || n.holding) continue;
-    // 只吃 tap / hold
+    // 已被同一次双压的另一只手预定 → 跳过，避免两只手抢同一个音符
+    if (skip && skip.has(n)) continue;
     if (n.type !== 'tap' && n.type !== 'hold') continue;
 
-    // ---- 距离判定：看「判定点」而不是「音符当前位置」----
-    //
-    // 之前用 notePosition(n, now) 算音符实时位置，
-    // 但音符是沿半径飞过来的，它离判定点越远就越打不中。
-    // 结果：玩家看到音符「进圈了」就捏合（那时还有 300~600ms 才到），
-    // 时间窗还没开，直接判不了 → MISS。
-    //
-    // 现在改成：只要手指在【判定点的白圈范围】内，就算对准了。
-    // 难度完全由「时间差」决定，和距离无关。
     const jp = judgePointPosition(n.targetAngle);
     const d = dist(handPos.x, handPos.y, jp.x, jp.y);
     if (d >= triggerRadius()) continue;
 
-    // ---- 时间判定：只由时间差决定等级 ----
-    //
-    // 时间窗取「GOOD 窗口 × 1.6」，约 ±416ms。
-    // 理由：
-    //   · 太窄 → 玩家看到音符进圈就捏，早了 300ms 就判不了（之前的问题）
-    //   · 太宽 → 音符刚在画面边缘出现就捏也能判，乱按也能中
-    // 1.6 倍是折中：正常节奏能打中，瞎按不会得分。
     if (abs(now - n.hitTime) > HIT_WINDOW) continue;
 
     if (d < bestDist) {
@@ -3137,8 +3160,6 @@ function findJudgeTarget(handPos, now) {
 
   if (!best) return null;
 
-  // ---- 等级：只由时间差决定 ----
-  // 超出 GREAT 窗口的一律算 GOOD（不会被忽略）
   const diff = abs(now - best.hitTime);
   let grade;
   if (diff <= JUDGE_WINDOWS.perfect) grade = 'perfect';

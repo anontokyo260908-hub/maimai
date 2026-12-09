@@ -731,25 +731,37 @@ const FIRST_NOTE_BEAT = 3;        // 第 3 拍是第一个重音
         strokeWeight(2);
         line(x1, y1, x2, y2);
       }
-      maybeDemoHit(phase, x1, y1);
+
+      // 两个位置都要放特效 —— 之前只放了 x1，左边那个永远没反馈
+      maybeDemoHit(phase, x1, y1, 'h0');
+      maybeDemoHit(phase, x2, y2, 'h1');
     } else {
-      maybeDemoHit(phase, x1, y1);
+      maybeDemoHit(phase, x1, y1, 'h0');
     }
 
     pop();
   }
 
-  /** 演示到「命中点」时放一次特效 + 音效 */
+  /** 演示到「命中点」时放一次特效 + 音效（slot 区分同一轮里的多个音符） */
   let lastDemoHitCycle = -1;
   let lastDemoCycle = -1;    // 当前是第几轮演示循环
   let demoHeadHit = false;   // HOLD 演示：首判是否已触发
   let demoTailHit = false;   // HOLD 演示：尾判是否已触发
-  function maybeDemoHit(phase, x, y) {
+  const demoHitSlots = new Set();   // 本轮已放过特效的 slot
+  let demoHitSlotCycle = -1;
+
+  function maybeDemoHit(phase, x, y, slot) {
     if (phase < DEMO_HIT_AT) return;
-    // 用「第几个循环」去重，保证每个循环只触发一次
     const cycle = Math.floor(chartTimeMs() / DEMO_CYCLE);
-    if (cycle === lastDemoHitCycle) return;
-    lastDemoHitCycle = cycle;
+    const key = slot || 'main';
+
+    // 换轮次就清空
+    if (cycle !== demoHitSlotCycle) {
+      demoHitSlotCycle = cycle;
+      demoHitSlots.clear();
+    }
+    if (demoHitSlots.has(key)) return;
+    demoHitSlots.add(key);
 
     if (typeof HitFX !== 'undefined') {
       HitFX.spawn(x, y, 'perfect');
