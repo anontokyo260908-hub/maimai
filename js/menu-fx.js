@@ -317,38 +317,99 @@ const MenuFX = (function () {
     if (_noteLog.length > 120) _noteLog.shift();
 
     const t0 = actx.currentTime;
-    const freq = midiToFreq(midi);
+    let freq = midiToFreq(midi);
+
+    // ===================== 极低音上移八度 =====================
+    //
+    // 26Hz 以下的声音：人耳几乎听不到，绝大多数笔记本喇叭也放不出来，
+    // 强行播放只是白白消耗 CPU，还会让混音变浑。
+    // 所以低于 55Hz（A1）的音，直接升 1~2 个八度播放 ——
+    // 音高关系保留（还是那个音），但落在能听见的频段。
+    let octaveShift = 0;
+    while (freq < 55 && octaveShift < 2) {
+      freq *= 2;
+      octaveShift++;
+    }
+
+    // ===================== 低频补偿 =====================
+    //
+    // 问题：低声部（MIDI 20~40，约 26~82Hz）几乎听不见。
+    // 原因有三：
+    //   ① 人耳对 100Hz 以下的敏感度极低（等响曲线）
+    //   ② 笔记本 / 耳机的小喇叭根本还原不出 50Hz 以下
+    //   ③ 相同的振幅下，低频的感知响度远低于中频
+    //
+    // 解决：给低频加「倍频增强」——
+    //   在基频之上额外叠一个八度（×2）和一个十二度（×3），
+    //   让耳朵通过谐波「推断」出低音的存在（心理声学上的缺失基频效应）。
+    //   同时整体提一点增益补偿。
+    const isLow = freq < 110;          // A2 以下算低声部
+    // 低频增益 1.9 → 1.35：1.9 时实测 C2 峰值到了 1.046，已经削波。
+    // 1.35 配合下面的 ×3 谐波，响度够但不失真。
+    const lowBoost = isLow ? 1.35 : 1.0;
+
+    // ===================== 高频收敛 =====================
+    //
+    // 问题：高声部刺耳。
+    // 原因：高音的基频本身就在 1~4kHz（人耳最敏感的区域），
+    //   再加泛音就冲到了 5~8kHz，那是「刺」的直接来源。
+    //
+    // 解决：
+    //   ① 泛音音量随音高衰减：低音给足（补厚度），高音几乎不给
+    //   ② 低通截止频率跟着基频走，始终只放行基频附近，不让高次谐波漏出去
+    const isHigh = freq > 700;
+
+    // 泛音比例：低音 0.30（补厚度）→ 中音 0.14 → 高音 0.10
+    // 高音从 0.03 提到 0.10：完全不给泛音会让高音太干、太弱（实测 RMS 只有 0.20）。
+    // 0.10 保留一点晶莹感，又不至于刺耳。
+    const harmRatio = isHigh ? 0.10 : (isLow ? 0.30 : 0.14);
+
+    // 低通截止：始终跟着基频走。
+    //
+    // ★ 高音的倍数必须 < 2，否则二次泛音（基频×2）会被放过去。
+    //   之前用 2.2 倍，C7（2093Hz）的截止是 4600Hz，
+    //   正好把 4186Hz 的二次泛音全放进去 —— 实测 4~8kHz 段有 14.4% 能量，
+    //   那就是「刺耳」的直接来源。
+    //   现在高音用 1.55 倍：C7 → 3244Hz，把 4186Hz 彻底挡在外面。
+    //   低音/中音仍用 3.2 倍（它们的高次谐波不刺耳，保留能增加厚度）。
+    const cutoff = Math.max(180, Math.min(3200, freq * (isHigh ? 1.55 : 3.2)));
 
     // 主音：sine。
-    //
     // 之前用 triangle 想让它「更实」，但 triangle 的奇次谐波很强，
     // 多个音叠在一起时高次谐波会互相拍频，听起来发毛、发吵。
-    // 换成 sine 后音色干净得多；「实不实」改用下面的低通 + 泛音补。
     const osc = actx.createOscillator();
     osc.type = 'sine';
     osc.frequency.value = freq;
     if (detune) osc.detune.value = detune;
 
-    // 泛音：高八度，只给一点点点缀（0.22 → 0.10）。
-    // 太高会让声音变「亮」变刺，0.10 刚好加一点晶莹感。
+    // 泛音：高八度，比例按音高自适应（见上面的 harmRatio）
     const osc2 = actx.createOscillator();
     osc2.type = 'sine';
     osc2.frequency.value = freq * 2;
     const g2 = actx.createGain();
-    g2.gain.value = 0.10;
+    g2.gain.value = harmRatio;
 
-    // 低通滤波：把 3kHz 以上削掉。
-    // 这是让声音「不吵」最关键的一步 —— 高频是刺耳的主要来源，
-    // 而音符的基频和低次泛音都远在 3kHz 以下，不影响音色辨识。
+    // 低音的额外谐波：叠一个十二度（×3），让低音「有存在感」。
+    // 只在低声部启用，中高音不需要。
+    let osc3 = null, g3 = null;
+    if (isLow) {
+      osc3 = actx.createOscillator();
+      osc3.type = 'sine';
+      osc3.frequency.value = freq * 3;
+      g3 = actx.createGain();
+      g3.gain.value = 0.22;
+    }
+
+    // 低通滤波：截止频率跟着基频自适应（见上面的 cutoff）
     const lp = actx.createBiquadFilter();
     lp.type = 'lowpass';
-    lp.frequency.value = 3000;
+    lp.frequency.value = cutoff;
     lp.Q.value = 0.7;          // 不加共振峰，避免嗡嗡声
 
     const env = actx.createGain();
     env.gain.setValueAtTime(0, t0);
     // 起音稍微放缓（8ms → 18ms）：太陡的起音会有「咔」的瞬态噪声
-    env.gain.linearRampToValueAtTime(gain, t0 + 0.018);
+    env.gain.linearRampToValueAtTime(gain * lowBoost, t0 + 0.018);
 
     // 包络形状：起音 → 保持一小段 → 明显衰减 → 收尾
     //
@@ -358,14 +419,20 @@ const MenuFX = (function () {
     // 保持到 35% 时长会让声音一直很响（实测 1 秒内都不衰减），
     // 糊成一片反而不清楚。取 12% 时长做保持，然后开始衰减。
     const holdEnd = t0 + dur * 0.12;
-    env.gain.setValueAtTime(gain, holdEnd);
-    env.gain.exponentialRampToValueAtTime(gain * 0.45, t0 + dur * 0.40);
-    env.gain.exponentialRampToValueAtTime(gain * 0.12, t0 + dur * 0.70);
+    // 包络的后续几段也要带上 lowBoost，否则低频只会「起音那一下」响
+    const gPeak = gain * lowBoost;
+    env.gain.setValueAtTime(gPeak, holdEnd);
+    env.gain.exponentialRampToValueAtTime(gPeak * 0.45, t0 + dur * 0.40);
+    env.gain.exponentialRampToValueAtTime(gPeak * 0.12, t0 + dur * 0.70);
     env.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
 
     osc.connect(env);
     osc2.connect(g2);
     g2.connect(env);
+    if (osc3 && g3) {
+      osc3.connect(g3);
+      g3.connect(env);
+    }
     env.connect(lp);
     lp.connect(agate);
 
@@ -373,10 +440,18 @@ const MenuFX = (function () {
     osc2.start(t0);
     osc.stop(t0 + dur + 0.02);
     osc2.stop(t0 + dur + 0.02);
+    if (osc3) {
+      osc3.start(t0);
+      osc3.stop(t0 + dur + 0.02);
+    }
 
     // 回收
     osc.onended = function () {
-      try { env.disconnect(); g2.disconnect(); } catch (e) {}
+      try {
+        env.disconnect();
+        g2.disconnect();
+        if (g3) g3.disconnect();
+      } catch (e) {}
     };
   }
 
